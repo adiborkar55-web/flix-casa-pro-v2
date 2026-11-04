@@ -14,12 +14,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: mobile
-            gradle-task: assembleMobileDebug
+          - variant: standard
+            gradle-task: assembleStandardDebug
+          - variant: pro
+            gradle-task: assembleProDebug
           - variant: tv
             gradle-task: assembleTvDebug
-          - variant: universal
-            gradle-task: assembleUniversalDebug
 
     steps:
       - name: Checkout Code
@@ -47,12 +47,18 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: '17'
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-33 build-tools;33.0.2"
 
       - name: Build ${{ matrix.variant }} Debug APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew ${{ matrix.gradle-task }}
+          ./gradlew --no-daemon --stacktrace ${{ matrix.gradle-task }}
 
       - name: Upload ${{ matrix.variant }} Debug APK
         uses: actions/upload-artifact@v4

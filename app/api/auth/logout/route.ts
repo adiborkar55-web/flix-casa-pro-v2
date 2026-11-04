@@ -1,1 +1,7 @@
-export { POST } from "@/app/api/auth/logout/route";
+import { NextResponse } from "next/server";
+
+export const dynamic = "force-static";
+
+export function POST() {
+	return NextResponse.json({ success: true });
+}
