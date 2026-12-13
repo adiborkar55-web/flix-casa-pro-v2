@@ -8,6 +8,7 @@ import { useLibraryStore } from "@/stores/library-store";
 import { useProfileStore } from "@/stores/profile-store";
 import { buildDefaultPlayerServers } from "@/lib/player-config";
 import { useDeviceType } from "@/hooks/use-device-type";
+import { AuthorizedSourceSync } from "@/components/authorized-source-sync";
 
 type HealthState = "checking" | "online" | "offline";
 
@@ -165,6 +166,8 @@ export default function SettingsPage() {
               })}
             </div>
           </section>
+
+          <AuthorizedSourceSync accountId={account?.id} />
 
           <section className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
             <button type="button" onClick={toggleSafeMode} className="flex w-full items-center justify-between gap-4 text-left focus:outline-none focus:ring-2 focus:ring-yellow-400">

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getTrendingIndia, getTrendingTv, getGlobalTop, getByGenre, searchMovies, getKidsContent, getMovieDetails, getMovieTrailer, getUpcomingMovies, GENRE_ROWS } from "@/lib/tmdb";
+import { getTrendingIndia, getTrendingTv, getGlobalTop, getByGenre, searchMovies, getKidsContent, getMovieDetails, getMovieTrailer, getUpcomingMovies, GENRE_ROWS, getFallbackCatalog } from "@/lib/tmdb";
 import { sanitizeSearchQuery } from "@/lib/sanitize";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
 
@@ -62,6 +62,14 @@ export async function GET(request: NextRequest) {
         });
     }
   } catch {
-    return NextResponse.json({ error: "Failed to fetch content", results: [] }, { status: 500 });
+    return NextResponse.json({
+      error: "Live catalog unavailable; showing fallback content",
+      results: getFallbackCatalog(),
+      trending: getFallbackCatalog(),
+      global: getFallbackCatalog(),
+      upcoming: getFallbackCatalog(),
+      tv: [],
+      genres: GENRE_ROWS,
+    });
   }
 }

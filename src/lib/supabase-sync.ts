@@ -12,10 +12,12 @@ export interface PlaybackSyncEntry {
 
 export async function upsertPlaybackProgress(entry: PlaybackSyncEntry) {
   if (!supabase) {
-    return { ok: false, reason: "supabase-missing-config" };
+    return { ok: false, reason: "supabase-missing-config", persisted: false };
   }
 
-  const { error } = await supabase.from("watch_history").upsert(
+  try {
+    const { error } = await Promise.race([
+      supabase.from("watch_history").upsert(
     {
       user_id: entry.user_id,
       profile_id: entry.profile_id ?? null,
@@ -26,13 +28,15 @@ export async function upsertPlaybackProgress(entry: PlaybackSyncEntry) {
       updated_at: entry.updated_at || new Date().toISOString(),
     },
     { onConflict: "user_id,profile_id,movie_id" }
-  );
+      ),
+      new Promise<{ error: Error }>((_, reject) => setTimeout(() => reject(new Error("SUPABASE_PLAYBACK_TIMEOUT")), 5000)),
+    ]);
 
-  if (error) {
-    throw new Error(`Supabase playback sync failed: ${error.message}`);
+    if (error) return { ok: false, reason: "table-unavailable", persisted: false };
+    return { ok: true, persisted: true };
+  } catch {
+    return { ok: false, reason: "table-unavailable-or-offline", persisted: false };
   }
-
-  return { ok: true };
 }
 
 export async function getPlaybackProgress(userId: string, profileId?: string | null, movieId?: number) {
@@ -50,7 +54,14 @@ export async function getPlaybackProgress(userId: string, profileId?: string | n
     query = query.eq("movie_id", movieId);
   }
 
-  const { data, error } = await query.order("updated_at", { ascending: false }).limit(1);
-  if (error) return null;
-  return data?.[0] ?? null;
+  try {
+    const result = await Promise.race([
+      query.order("updated_at", { ascending: false }).limit(1),
+      new Promise<{ data: null; error: Error }>((_, reject) => setTimeout(() => reject(new Error("SUPABASE_PLAYBACK_TIMEOUT")), 5000)),
+    ]);
+    if (result.error) return null;
+    return result.data?.[0] ?? null;
+  } catch {
+    return null;
+  }
 }

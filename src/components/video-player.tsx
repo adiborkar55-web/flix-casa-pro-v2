@@ -79,6 +79,8 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showPosterBackdrop, setShowPosterBackdrop] = useState(false);
   const [mediaReady, setMediaReady] = useState(false);
+  const [playbackError, setPlaybackError] = useState(false);
+  const [playbackAttempt, setPlaybackAttempt] = useState(0);
   const activeProfileId = useProfileStore((state) => state.activeProfile?.id ?? null);
   const scanStartedRef = useRef(false);
   const completionHandledRef = useRef(false);
@@ -94,10 +96,20 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
     const combined = [...supplied, ...configured].filter((server) => isSafeStreamUrl(server.url));
     if (combined.length) {
       const seen = new Set<string>();
-      return combined.filter((server) => {
+      const uniqueServers = combined.filter((server) => {
         if (seen.has(server.url)) return false;
         seen.add(server.url);
         return true;
+      });
+      const labelTotals = new Map<string, number>();
+      uniqueServers.forEach((server) => labelTotals.set(server.label, (labelTotals.get(server.label) || 0) + 1));
+      const labelOccurrences = new Map<string, number>();
+      return uniqueServers.map((server) => {
+        const occurrence = (labelOccurrences.get(server.label) || 0) + 1;
+        labelOccurrences.set(server.label, occurrence);
+        return labelTotals.get(server.label)! > 1
+          ? { ...server, label: `${server.label} (${occurrence})` }
+          : server;
       });
     }
     const fallbackUrl = normalizeStreamUrl(src);
@@ -115,7 +127,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
 
   const activeSrc = useMemo(() => {
     const normalizedPreferredUrl = normalizeStreamUrl(preferredServerUrl);
-    if (normalizedPreferredUrl && !hasManualSelection) return appendResumeParam(normalizedPreferredUrl, resumeAt);
+    if (normalizedPreferredUrl && isSafeStreamUrl(normalizedPreferredUrl) && !hasManualSelection) return appendResumeParam(normalizedPreferredUrl, resumeAt);
     const server = servers[currentServerIndex];
     if (!server?.url) return "";
     return appendResumeParam(server.url, resumeAt);
@@ -125,6 +137,9 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   useEffect(() => {
     setMediaReady(false);
     iframeLoadedRef.current = false;
+    setPlaybackError(false);
+    setStatusBannerVisible(true);
+    completionHandledRef.current = false;
   }, [activeSrc]);
 
   const showControls = useCallback(() => {
@@ -287,7 +302,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
       hls?.destroy();
       if (hlsRef.current === hls) hlsRef.current = null;
     };
-  }, [activeSrc, isNativeSource]);
+  }, [activeSrc, isNativeSource, playbackAttempt]);
 
   useEffect(() => {
     if (!activeSrc || fullscreenAttemptedRef.current) return;
@@ -358,10 +373,6 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
 
   useEffect(() => {
     const originalOpen = window.open;
-    const originalAssign = window.location.assign.bind(window.location);
-    const originalReplace = window.location.replace.bind(window.location);
-    const originalAnchorClick = HTMLAnchorElement.prototype.click;
-    const originalOnBeforeUnload = window.onbeforeunload;
     const onBlur = () => {
       window.setTimeout(() => {
         if (document.hidden) return;
@@ -370,9 +381,12 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
     };
 
     const isAllowedNavigation = (url: string) => {
-      if (!url) return true;
-      if (url.startsWith("/") || url.startsWith("#") || url.startsWith("mailto:") || url.startsWith("tel:")) return true;
-      return url.startsWith(window.location.origin);
+      if (!url || url.startsWith("#") || url.startsWith("mailto:") || url.startsWith("tel:")) return true;
+      try {
+        return new URL(url, window.location.href).origin === window.location.origin;
+      } catch {
+        return false;
+      }
     };
 
     const blockExternalNavigation = (event: MouseEvent | KeyboardEvent) => {
@@ -386,23 +400,11 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
     };
 
     if (typeof window !== "undefined") {
-      window.open = () => null;
-      window.location.assign = (url: string | URL) => {
-        const nextUrl = typeof url === "string" ? url : url.toString();
-        if (!isAllowedNavigation(nextUrl)) return;
-        return originalAssign(nextUrl);
+      window.open = function guardedOpen(url, target, features) {
+        const destination = url == null ? "" : String(url);
+        if (!isAllowedNavigation(destination)) return null;
+        return originalOpen.call(window, url, target, features);
       };
-      window.location.replace = (url: string | URL) => {
-        const nextUrl = typeof url === "string" ? url : url.toString();
-        if (!isAllowedNavigation(nextUrl)) return;
-        return originalReplace(nextUrl);
-      };
-      HTMLAnchorElement.prototype.click = function clickIntercept() {
-        const href = this.href || "";
-        if (!isAllowedNavigation(href)) return;
-        return originalAnchorClick.call(this);
-      };
-      window.onbeforeunload = () => "Are you sure you want to leave this stream?";
     }
     window.addEventListener("blur", onBlur);
     document.addEventListener("click", blockExternalNavigation, true);
@@ -410,10 +412,6 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
 
     return () => {
       window.open = originalOpen;
-      window.location.assign = originalAssign;
-      window.location.replace = originalReplace;
-      HTMLAnchorElement.prototype.click = originalAnchorClick;
-      window.onbeforeunload = originalOnBeforeUnload;
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("click", blockExternalNavigation, true);
       document.removeEventListener("keydown", blockExternalNavigation, true);
@@ -422,8 +420,6 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
 
   const handleIframeLoad = () => {
     iframeLoadedRef.current = true;
-    setMediaReady(true);
-    setStatusBannerVisible(false);
     setStatusText(`Loaded ${servers[currentServerIndex]?.label || "Server"}; waiting for player...`);
     showControls();
   };
@@ -437,26 +433,39 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
       return;
     }
     setStatusText("All configured servers are unavailable.");
+    setPlaybackError(true);
   }, [currentServerIndex, servers]);
 
   const handleRefresh = useCallback(async () => {
     const resume = currentTimeRef.current;
     saveResumeTime(resume);
     setResumeAt(resume);
+    setPlaybackError(false);
+    setMediaReady(false);
+    setStatusBannerVisible(true);
+    setIsPlaying(true);
+    setCurrentServerIndex(0);
+    setHasManualSelection(false);
+    manualSelectionRef.current = false;
+    completionHandledRef.current = false;
+    setPlaybackAttempt((attempt) => attempt + 1);
     setIsRefreshing(true);
     setStatusText("Refreshing playback link...");
     try {
       if (onRefresh) {
         await onRefresh(resume);
       } else {
-        autoSwitchServer();
+        setStatusText("Retrying the selected playback source...");
       }
+    } catch {
+      setPlaybackError(true);
+      setStatusText("Playback could not be refreshed.");
     } finally {
       setIsRefreshing(false);
       setStatusBannerVisible(true);
       showControls();
     }
-  }, [autoSwitchServer, onRefresh, saveResumeTime, showControls]);
+  }, [onRefresh, saveResumeTime, showControls]);
 
   const handleIframeError = () => {
     autoSwitchServer();
@@ -467,13 +476,13 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   };
 
   useEffect(() => {
-    if (!activeSrc || isNativeSource || preferredServerUrl) return;
+    if (!activeSrc || isNativeSource) return;
     iframeLoadedRef.current = false;
     const timeout = window.setTimeout(() => {
-      if (!iframeLoadedRef.current) autoSwitchServer();
-    }, 3000);
+      if (!mediaReady) autoSwitchServer();
+    }, 10000);
     return () => window.clearTimeout(timeout);
-  }, [activeSrc, autoSwitchServer, isNativeSource, preferredServerUrl]);
+  }, [activeSrc, autoSwitchServer, isNativeSource, mediaReady]);
 
   const seekBy = (seconds: number) => {
     if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime + seconds);
@@ -652,11 +661,11 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
               <ChevronDown className="h-4 w-4" />
             </button>
             {showServerMenu && (
-              <div className="absolute right-0 mt-2 min-w-[180px] rounded border border-zinc-800 bg-zinc-950/95 p-1 shadow-xl z-[9999] overflow-visible">
+              <div className="absolute right-0 mt-2 max-h-[70vh] min-w-[180px] overflow-y-auto rounded border border-zinc-800 bg-zinc-950/95 p-1 shadow-xl z-[9999]">
                 {directServers.map((server) => {
                   const index = servers.indexOf(server);
                   return <button
-                    key={server.label}
+                    key={`${server.url}-${index}`}
                     onClick={() => handleManualSelect(index)}
                     className={`block w-full rounded px-3 py-2 text-left text-sm transition ${currentServerIndex === index ? "bg-yellow-400 text-black" : "text-zinc-200 hover:bg-zinc-800"}`}
                   >
@@ -667,7 +676,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
                 {legacyServers.map((server) => {
                   const index = servers.indexOf(server);
                   return <button
-                    key={server.label}
+                    key={`${server.url}-${index}`}
                     onClick={() => handleManualSelect(index)}
                     className={`block w-full rounded px-3 py-2 text-left text-sm transition ${currentServerIndex === index ? "bg-yellow-400 text-black" : "text-zinc-200 hover:bg-zinc-800"}`}
                   >
@@ -712,7 +721,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
         {!activeSrc && <div className="absolute inset-0 z-40 flex items-center justify-center bg-transparent" role="status"><div className="h-10 w-10 animate-spin rounded-full border-4 border-yellow-400 border-t-transparent" /></div>}
         {activeSrc && isNativeSource && <video
           ref={videoRef}
-          key={activeSrc}
+          key={`${activeSrc}-${playbackAttempt}`}
           src={activeSrc}
           className="relative z-30 block h-screen w-screen object-cover opacity-100"
           style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}
@@ -764,7 +773,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
           }}
         />}
         {activeSrc && !isNativeSource && <iframe
-          key={currentServerIndex}
+          key={`${currentServerIndex}-${playbackAttempt}`}
           src={activeSrc}
           className="relative z-30 block h-screen w-screen border-0 bg-transparent opacity-100"
           style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}
@@ -773,6 +782,13 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
           onLoad={handleIframeLoad}
           onError={handleIframeError}
         />}
+        {playbackError && <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/85 p-6 text-center text-white">
+          <div className="max-w-md">
+            <h2 className="text-xl font-bold">Playback could not start</h2>
+            <p className="mt-2 text-sm text-zinc-300">The selected source is unavailable. Retry to reconnect or choose another server.</p>
+            <button type="button" onClick={() => void handleRefresh()} disabled={isRefreshing} className="mt-5 rounded bg-yellow-400 px-5 py-3 font-semibold text-black disabled:opacity-60">{isRefreshing ? "Retrying..." : "Retry playback"}</button>
+          </div>
+        </div>}
         {seekFeedback !== null && (
           <div className="pointer-events-none absolute inset-x-0 top-1/2 z-20 flex justify-center text-2xl font-semibold text-white">
             <span className="rounded-full bg-black/70 px-4 py-2">{seekFeedback > 0 ? `+${seekFeedback}s` : `${seekFeedback}s`}</span>

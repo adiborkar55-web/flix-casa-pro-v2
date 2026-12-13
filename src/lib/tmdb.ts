@@ -1,9 +1,17 @@
 import type { MovieItem } from "@/types";
+import { FALLBACK_CATALOG, getFallbackCatalog } from "@/lib/catalog-fallback";
+
+export { getFallbackCatalog };
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const POSTER_IMAGE_BASE = "https://image.tmdb.org/t/p/w500";
 const BACKDROP_IMAGE_BASE = "https://image.tmdb.org/t/p/original";
 const DEFAULT_CATALOG = { pages: 5, region: "US", language: "en-US", indianLanguage: "hi-IN" };
+
+function fallbackForGenre(genreId: number) {
+  const matches = FALLBACK_CATALOG.filter((item) => item.genreIds.includes(genreId));
+  return matches.length ? matches : FALLBACK_CATALOG;
+}
 
 function getApiKey(): string | null {
   return process.env.NEXT_PUBLIC_TMDB_API_KEY || process.env.TMDB_API_KEY || null;
@@ -16,7 +24,7 @@ async function tmdbFetch<T>(path: string, params: Record<string, string> = {}): 
   url.searchParams.set("api_key", key);
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
 
-  const res = await fetch(url.toString(), { next: { revalidate: 3600 } });
+  const res = await fetch(url.toString(), { next: { revalidate: 3600 }, signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error(`TMDB error: ${res.status}`);
   return res.json() as Promise<T>;
 }
@@ -87,17 +95,20 @@ export async function getTrendingIndia(): Promise<MovieItem[]> {
       sort_by: "popularity.desc",
     }, [1, 2, 3, 4, 5]),
   ]);
-  return [...indian, ...trending].map((m) => mapMovie(m));
+  const results = [...indian, ...trending].map((m) => mapMovie(m));
+  return results.length ? results : FALLBACK_CATALOG;
 }
 
 export async function getTrendingTv(): Promise<MovieItem[]> {
   const shows = await fetchPages("/trending/tv/week", { language: "en-US" }, [1, 2, 3]);
-  return shows.map((show) => mapMovie(show, "tv"));
+  const results = shows.map((show) => mapMovie(show, "tv"));
+  return results.length ? results : FALLBACK_CATALOG.filter((item) => item.mediaType === "tv");
 }
 
 export async function getGlobalTop(): Promise<MovieItem[]> {
   const movies = await fetchPages("/movie/popular", { region: DEFAULT_CATALOG.region, language: DEFAULT_CATALOG.language }, [1, 2, 3, 4, 5]);
-  return movies.map((m) => mapMovie(m));
+  const results = movies.map((m) => mapMovie(m));
+  return results.length ? results : FALLBACK_CATALOG;
 }
 
 export async function getByGenre(genreId: number, region = "US", category = ""): Promise<MovieItem[]> {
@@ -111,14 +122,16 @@ export async function getByGenre(genreId: number, region = "US", category = ""):
     "vote_average.gte": "6",
   }, [1, 2, 3, 4, 5]);
 
-  return movies.map((m) => mapMovie(m));
+  const results = movies.map((m) => mapMovie(m));
+  return results.length ? results : fallbackForGenre(genreId);
 }
 
 export async function searchMovies(query: string): Promise<MovieItem[]> {
   const data = await tmdbFetch<{ results: TmdbMovie[] }>("/search/multi", { query });
-  return data.results
+  const results = data.results
     .filter((r) => r.media_type === "movie" || r.media_type === "tv" || !r.media_type)
     .map((m) => mapMovie(m, m.media_type === "tv" ? "tv" : "movie"));
+  return results.length ? results : FALLBACK_CATALOG.filter((item) => item.title.toLowerCase().includes(query.toLowerCase()));
 }
 
 export async function getMovieDetails(id: number, mediaType: "movie" | "tv" = "movie"): Promise<MovieItem> {

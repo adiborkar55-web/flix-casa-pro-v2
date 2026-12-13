@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 
 const MINIMUM_DISPLAY_MS = 1700;
+const CATALOG_FAILSAFE_MS = 10000;
 
 export function FlixSplash({ appReady }: { appReady: boolean }) {
   const pathname = usePathname();
@@ -13,15 +14,20 @@ export function FlixSplash({ appReady }: { appReady: boolean }) {
   const [leaving, setLeaving] = useState(false);
 
   useEffect(() => {
+    setCatalogReady(pathname !== "/browse");
     const timer = window.setTimeout(() => setMinimumTimeElapsed(true), MINIMUM_DISPLAY_MS);
+    const catalogFailsafe = pathname === "/browse"
+      ? window.setTimeout(() => setCatalogReady(true), CATALOG_FAILSAFE_MS)
+      : null;
     const handleCatalogReady = () => setCatalogReady(true);
 
     window.addEventListener("flixcasa:catalog-ready", handleCatalogReady);
     return () => {
       window.clearTimeout(timer);
+      if (catalogFailsafe) window.clearTimeout(catalogFailsafe);
       window.removeEventListener("flixcasa:catalog-ready", handleCatalogReady);
     };
-  }, []);
+  }, [pathname]);
 
   useEffect(() => {
     if (pathname !== "/browse") setCatalogReady(true);

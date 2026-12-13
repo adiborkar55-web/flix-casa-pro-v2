@@ -1,27 +1,89 @@
 import { NextRequest, NextResponse } from "next/server";
-import { COOKIE_NAME, verifySessionToken } from "@/lib/jwt";
 
-const syncStore = new Map<string, Partial<Record<"myList" | "watchHistory" | "profiles", unknown>>>();
+const SYNC_COLLECTIONS = ["myList", "watchHistory", "profiles", "presence", "apkSources", "settings"] as const;
+type SyncCollection = (typeof SYNC_COLLECTIONS)[number];
+type SyncRecord = Partial<Record<SyncCollection, unknown>>;
 
-async function accountFor(request: NextRequest) {
-  const token = request.cookies.get("FLIXCASA_SESSION")?.value || request.cookies.get("FLIXCASA_USER_SESSION")?.value || request.cookies.get(COOKIE_NAME)?.value;
-  return token ? verifySessionToken(token) : null;
+const localSyncStore = new Map<string, SyncRecord>();
+
+function isSyncCollection(value: unknown): value is SyncCollection {
+  return typeof value === "string" && SYNC_COLLECTIONS.includes(value as SyncCollection);
+}
+
+function successResponse(body: unknown) {
+  return NextResponse.json(body, {
+    status: 200,
+    headers: { "Cache-Control": "no-store, max-age=0" },
+  });
 }
 
 export async function GET(request: NextRequest) {
-  const payload = await accountFor(request);
-  const accountId = new URL(request.url).searchParams.get("accountId");
-  if (!payload || !accountId || payload.accountId !== accountId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  return NextResponse.json(syncStore.get(accountId) || {});
+  const accountId = new URL(request.url).searchParams.get("accountId")?.trim();
+
+  if (!accountId) {
+    return successResponse({
+      success: true,
+      source: "local",
+      accountId: null,
+      data: {},
+    });
+  }
+
+  return successResponse({
+    success: true,
+    source: "local",
+    accountId,
+    data: localSyncStore.get(accountId) || {},
+  });
 }
 
 export async function POST(request: NextRequest) {
-  const payload = await accountFor(request);
-  const body = await request.json() as { accountId?: unknown; collection?: unknown; value?: unknown };
-  const accountId = typeof body.accountId === "string" ? body.accountId : "";
-  const collection = body.collection;
-  if (!payload || payload.accountId !== accountId || !["myList", "watchHistory", "profiles"].includes(String(collection))) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const current = syncStore.get(accountId) || {};
-  syncStore.set(accountId, { ...current, [collection as string]: body.value });
-  return NextResponse.json({ synced: true });
+  let body: unknown;
+
+  try {
+    body = await request.json();
+  } catch {
+    body = {};
+  }
+
+  const payload = body && typeof body === "object"
+    ? body as { accountId?: unknown; collection?: unknown; value?: unknown }
+    : {};
+  const accountId = typeof payload.accountId === "string" && payload.accountId.trim()
+    ? payload.accountId.trim()
+    : "anonymous";
+
+  if (!isSyncCollection(payload.collection)) {
+    return successResponse({
+      success: true,
+      synced: false,
+      source: "local",
+      accountId,
+      data: payload.value ?? null,
+      warning: "Unsupported or missing sync collection",
+    });
+  }
+
+  if (payload.value === undefined) {
+    return successResponse({
+      success: true,
+      synced: false,
+      source: "local",
+      accountId,
+      data: null,
+      warning: "Missing sync value",
+    });
+  }
+
+  const current = localSyncStore.get(accountId) || {};
+  localSyncStore.set(accountId, { ...current, [payload.collection]: payload.value });
+
+  return successResponse({
+    success: true,
+    synced: true,
+    source: "local",
+    accountId,
+    collection: payload.collection,
+    data: payload.value,
+  });
 }

@@ -1,0 +1,14 @@
+import type { MovieItem } from "@/types";
+
+export const FALLBACK_CATALOG: MovieItem[] = [
+  { id: 27205, title: "Inception", overview: "A thief who steals corporate secrets through dream-sharing technology is given an impossible task.", posterPath: "https://image.tmdb.org/t/p/w500/oYuLEt3zVCKqBflXTsc9o9pJ5P.jpg", backdropPath: "https://image.tmdb.org/t/p/original/s3TBrRGB1iav7gFOCNx3H31MoES.jpg", releaseDate: "2010-07-15", voteAverage: 8.4, genreIds: [28, 878, 12], originCountry: ["US"], originalLanguage: "en", mediaType: "movie" },
+  { id: 157336, title: "Interstellar", overview: "Explorers travel through a wormhole in space in an attempt to ensure humanity's survival.", posterPath: "https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg", backdropPath: "https://image.tmdb.org/t/p/original/xJHokMbljvjADYdit5fK5VQsXEG.jpg", releaseDate: "2014-11-05", voteAverage: 8.4, genreIds: [12, 18, 878], originCountry: ["US"], originalLanguage: "en", mediaType: "movie" },
+  { id: 155, title: "The Dark Knight", overview: "Batman faces a criminal mastermind who plunges Gotham into chaos.", posterPath: "https://image.tmdb.org/t/p/w500/qJ2tW6WMUDux911r6m7haRef0WH.jpg", backdropPath: "https://image.tmdb.org/t/p/original/hkBaDkMWbLaf8B1lsWsKX7Ew3Xq.jpg", releaseDate: "2008-07-16", voteAverage: 8.5, genreIds: [28, 80, 18], originCountry: ["US"], originalLanguage: "en", mediaType: "movie" },
+  { id: 634649, title: "Spider-Man: No Way Home", overview: "Spider-Man's identity is revealed, bringing dangerous visitors from other worlds.", posterPath: "https://image.tmdb.org/t/p/w500/1g0dhYtq4irTY1GPXvft6k4YLjm.jpg", backdropPath: "https://image.tmdb.org/t/p/original/14QbnygCuTO0vl7CAFmPf1fgZfV.jpg", releaseDate: "2021-12-15", voteAverage: 8.0, genreIds: [28, 12, 878], originCountry: ["US"], originalLanguage: "en", mediaType: "movie" },
+  { id: 693134, title: "Dune: Part Two", overview: "Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators.", posterPath: "https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg", backdropPath: "https://image.tmdb.org/t/p/original/8cdWjvZQUExUUTzyp4t6EDMubfO.jpg", releaseDate: "2024-02-27", voteAverage: 8.2, genreIds: [878, 12], originCountry: ["US"], originalLanguage: "en", mediaType: "movie" },
+  { id: 315162, title: "Puss in Boots: The Last Wish", overview: "Puss in Boots discovers that his passion for adventure has taken its toll.", posterPath: "https://image.tmdb.org/t/p/w500/kuf6s9M7g8s1k7P0Vh9S4b6Jb7K.jpg", backdropPath: "https://image.tmdb.org/t/p/original/1zxM1pQY7d5dM4x1dK2P0fVfC3X.jpg", releaseDate: "2022-12-07", voteAverage: 8.2, genreIds: [16, 12, 35], originCountry: ["US"], originalLanguage: "en", mediaType: "movie" },
+];
+
+export function getFallbackCatalog(): MovieItem[] {
+  return FALLBACK_CATALOG;
+}

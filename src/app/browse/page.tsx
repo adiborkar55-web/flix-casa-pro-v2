@@ -16,6 +16,39 @@ import Image from "next/image";
 import { PosterCard } from "@/components/poster-card";
 import { cloudApi } from "@/lib/cloud-api";
 import { useDeviceType } from "@/hooks/use-device-type";
+import { getFallbackCatalog } from "@/lib/catalog-fallback";
+
+type CatalogPayload = {
+  trending?: MovieItem[];
+  global?: MovieItem[];
+  upcoming?: MovieItem[];
+  tv?: MovieItem[];
+  genres?: { title: string; genreId: number }[];
+  results?: MovieItem[];
+};
+
+async function fetchCatalog(path: string): Promise<CatalogPayload> {
+  const response = await fetch(cloudApi(path), { cache: "no-store", signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error(`Catalog request failed: ${response.status}`);
+  const payload: unknown = await response.json();
+  return payload && typeof payload === "object" ? payload as CatalogPayload : {};
+}
+
+function CatalogSkeleton() {
+  return (
+    <div className="space-y-8" role="status" aria-label="Loading catalog">
+      <div className="h-[46vh] min-h-[300px] animate-pulse rounded-2xl bg-zinc-900" />
+      {["one", "two"].map((row) => (
+        <section key={row}>
+          <div className="mb-3 h-6 w-40 animate-pulse rounded bg-zinc-800" />
+          <div className="flex gap-3 overflow-hidden">
+            {Array.from({ length: 6 }, (_, index) => <div key={index} className="aspect-[2/3] w-[120px] shrink-0 animate-pulse rounded-xl bg-zinc-900 sm:w-[140px] md:w-[160px]" />)}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
 
 function BrowseContent() {
   const router = useRouter();
@@ -40,6 +73,7 @@ function BrowseContent() {
   const [searchQuery, setSearchQuery] = useState(routeQuery);
   const [searchResults, setSearchResults] = useState<MovieItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [focusedMovie, setFocusedMovie] = useState<MovieItem | null>(null);
   const [trailerKey, setTrailerKey] = useState<string | null>(null);
   const [trailerMuted, setTrailerMuted] = useState(false);
@@ -56,9 +90,9 @@ function BrowseContent() {
   useEffect(() => {
     async function load() {
       setLoading(true);
+      setLoadError(null);
       try {
-        const res = await fetch(cloudApi("/api/tmdb"));
-        const data = await res.json();
+        const data = await fetchCatalog("/api/tmdb");
 
         const filterKids = (items: MovieItem[]) =>
           items.filter((m) => {
@@ -87,14 +121,22 @@ function BrowseContent() {
         const genres = data.genres || [];
         const rows = await Promise.all(
           genres.map(async (g: { title: string; genreId: number }) => {
-            const r = await fetch(cloudApi(`/api/tmdb?genreId=${g.genreId}&category=${encodeURIComponent(g.title)}`));
-            const d = await r.json();
-            return { title: g.title, items: uniqueItems(filterKids(d.results || [])) };
+            try {
+              const d = await fetchCatalog(`/api/tmdb?genreId=${g.genreId}&category=${encodeURIComponent(g.title)}`);
+              return { title: g.title, items: uniqueItems(filterKids(d.results || [])) };
+            } catch {
+              return { title: g.title, items: [] };
+            }
           })
         );
         setGenreRows(rows);
-      } catch {
-        /* offline fallback */
+      } catch (error) {
+        setLoadError(error instanceof Error ? error.message : "Unable to load the catalog");
+        setTrending(getFallbackCatalog().filter((item) => !activeProfile?.isKids || !item.genreIds.some((genreId) => KIDS_BLOCKED_GENRES.includes(genreId))));
+        setGlobal([]);
+        setUpcoming([]);
+        setTrendingTv([]);
+        setGenreRows([]);
       } finally {
         setLoading(false);
         window.dispatchEvent(new Event("flixcasa:catalog-ready"));
@@ -110,8 +152,7 @@ function BrowseContent() {
       return;
     }
     let active = true;
-    fetch(cloudApi(`/api/tmdb?q=${encodeURIComponent(routeQuery)}`))
-      .then((response) => response.json())
+    fetchCatalog(`/api/tmdb?q=${encodeURIComponent(routeQuery)}`)
       .then((data) => { if (active) setSearchResults(data.results || []); })
       .catch(() => { if (active) setSearchResults([]); });
     return () => { active = false; };
@@ -220,8 +261,7 @@ function BrowseContent() {
     setSearchQuery(q);
     if (!q.trim()) { setSearchResults([]); return; }
     if (account) await addSearch(account.id, q);
-    const res = await fetch(cloudApi(`/api/tmdb?q=${encodeURIComponent(q)}`));
-    const data = await res.json();
+    const data = await fetchCatalog(`/api/tmdb?q=${encodeURIComponent(q)}`);
     const filterKids = activeProfile?.isKids
       ? (data.results || []).filter((m: MovieItem) => !m.genreIds.some((g: number) => KIDS_BLOCKED_GENRES.includes(g)))
       : data.results || [];
@@ -270,13 +310,12 @@ function BrowseContent() {
         </div>
 
         {loading ? (
-          <div className="flex justify-center py-20">
-            <div className="h-10 w-10 animate-spin rounded-full border-4 border-yellow-400 border-t-transparent" />
-          </div>
+          <CatalogSkeleton />
         ) : searchQuery || tab === "search" ? (
-          <PosterRow title={`Results for "${searchQuery}"`} items={searchResults} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} />
+          searchResults.length > 0 ? <PosterRow title={`Results for "${searchQuery}"`} items={searchResults} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} /> : <p className="py-16 text-center text-zinc-400">No titles found for this search.</p>
         ) : (
           <>
+            {loadError && <div role="alert" className="mb-6 rounded-xl border border-yellow-400/30 bg-yellow-400/10 px-4 py-3 text-sm text-yellow-100">Live catalog is unavailable. Showing any cached or fallback titles that are available.</div>}
             {heroMovie && <motion.section layout className="relative mb-9 -mx-3 min-h-[62vh] overflow-hidden border-b border-white/[0.06] bg-[#101116] transition-colors duration-500 ease-out md:-mx-6" style={{ background: `radial-gradient(ellipse at 78% 54%, ${accent}35 0%, transparent 46%), #0b0c10` }}>
               <AnimatePresence mode="wait">
                 {heroMovie.backdropPath && <motion.div key={`backdrop-${heroMovie.id}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.45 }} className="absolute inset-0">
@@ -332,6 +371,7 @@ function BrowseContent() {
 
             {filteredRows.map((row) => <PosterRow key={row.title} title={row.title} items={row.items} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} />)}
             {myList.length > 0 && <PosterRow title="Watchlist & Ratings" items={myList} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} />}
+            {!heroMovie && filteredRows.every((row) => row.items.length === 0) && <div className="py-16 text-center"><p className="text-lg font-semibold text-white">The catalog is empty right now.</p><p className="mt-2 text-sm text-zinc-400">Check your connection or try refreshing the page.</p></div>}
           </>
         )}
 

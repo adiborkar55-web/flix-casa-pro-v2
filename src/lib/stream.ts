@@ -10,7 +10,13 @@ export interface StreamSource {
   verified?: boolean;
 }
 
-const BLOCKED_STREAM_HOSTS = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1"]);
+export const SAMPLE_STREAM_SOURCE: StreamSource = {
+  url: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+  label: "Sample Playback (Big Buck Bunny)",
+  tier: "embed",
+};
+
+const BLOCKED_STREAM_HOSTS = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "vidsrc.pro"]);
 const BLOCKED_STREAM_SCHEMES = /^(?:javascript|data|file|blob|about):/i;
 const TRACKING_QUERY_KEYS = /^(?:utm_|fbclid$|gclid$|msclkid$|telemetry$|tracking$)/i;
 
@@ -114,8 +120,8 @@ export function buildStreamSources(
   const routeType = mediaType === "tv" ? "tv" : "movie";
   const seasonParam = season ? `?season=${encodeURIComponent(String(season))}${episode ? `&episode=${encodeURIComponent(String(episode))}` : ""}` : "";
   return [
-    [`https://vidsrc.pro/embed/${routeType}/${movieId}${seasonParam}`, "Server 1 - Primary HD"],
     [`https://vidsrc.cc/v2/embed/${routeType}/${movieId}${seasonParam}`, "Server 2 - VidSrc CC"],
+    [SAMPLE_STREAM_SOURCE.url, SAMPLE_STREAM_SOURCE.label],
     [`https://www.2embed.cc/embed/${routeType}/${movieId}${seasonParam}`, "Server 3 - 2Embed Fast"],
     [`https://player.smashy.stream/${routeType}/${movieId}${seasonParam}`, "Server 4 - SmashyStream"],
     [`https://multiembed.mov/directstream.php?video_id=${movieId}&tmdb=1${season ? `&season=${encodeURIComponent(String(season))}` : ""}${episode ? `&episode=${encodeURIComponent(String(episode))}` : ""}`, "Server 5 - SuperEmbed"],

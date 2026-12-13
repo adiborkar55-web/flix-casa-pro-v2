@@ -6,15 +6,10 @@ import { VideoPlayer } from "@/components/video-player";
 import { useAuthStore } from "@/stores/auth-store";
 import { useLibraryStore } from "@/stores/library-store";
 import { useSettingsStore } from "@/stores/auth-store";
-import { buildStreamSources, prefetchFastestServer, type StreamSource } from "@/lib/stream";
+import { buildStreamSources, isSafeStreamUrl, SAMPLE_STREAM_SOURCE, type StreamSource } from "@/lib/stream";
 import { getCachedSources, resolveStreamSources, saveResolvedSources } from "@/lib/providers";
 import { cloudApi } from "@/lib/cloud-api";
 import { useDeviceType } from "@/hooks/use-device-type";
-
-function buildBackupEmbedUrl(id: string, mediaType: "movie" | "tv") {
-  void mediaType;
-  return `https://vidsrc.pro/embed/movie/${encodeURIComponent(id)}`;
-}
 
 function normalizeTitle(value: string | null) {
   let decoded = (value || "Movie").replace(/\+/g, " ").trim();
@@ -28,6 +23,13 @@ function normalizeTitle(value: string | null) {
     }
   }
   return decoded.replace(/%3A|%20|\+/gi, " ").replace(/[<>"'`{}[\]|\\^~]/g, " ").replace(/\s+/g, " ").trim() || "Movie";
+}
+
+function prioritizeSampleFallback(sources: StreamSource[]): StreamSource[] {
+  const safeSources = sources.filter((source) => isSafeStreamUrl(source.url) && source.url !== SAMPLE_STREAM_SOURCE.url);
+  return safeSources.length > 0
+    ? [safeSources[0], SAMPLE_STREAM_SOURCE, ...safeSources.slice(1)]
+    : [SAMPLE_STREAM_SOURCE];
 }
 
 function WatchContent() {
@@ -75,19 +77,20 @@ function WatchContent() {
         const resolvedTmdbId = match?.id || routeId;
         const resolvedTitle = [match?.title, match?.originalTitle, match?.original_title, match?.name].find((value): value is string => typeof value === "string" && /^[\x00-\x7F]+$/.test(value.trim()) && value.trim().length > 0)?.trim() || `Movie ${resolvedTmdbId}`;
         setEnglishTitle(resolvedTitle); setTmdbId(resolvedTmdbId);
-        const fallbackUrl = buildBackupEmbedUrl(routeId, mediaType);
+        const fallbackUrl = SAMPLE_STREAM_SOURCE.url;
         const providerContext = { tmdbId: resolvedTmdbId, mediaType, season, episode } as const;
         const cachedSources = getCachedSources(providerContext);
-        const nextSources = cachedSources.length ? cachedSources : resolveStreamSources(providerContext);
+        const resolvedSources = cachedSources.length ? cachedSources : resolveStreamSources(providerContext);
+        const nextSources = prioritizeSampleFallback(resolvedSources);
         const fastestSource = cachedSources[0] || nextSources[0];
         if (!mountedRef.current) return;
-        if (!cachedSources.length) saveResolvedSources(providerContext, nextSources);
+        saveResolvedSources(providerContext, nextSources);
         setSources(nextSources); setPrefetchedUrl(fastestSource?.url || null); setStreamUrl(fastestSource?.url || fallbackUrl || nextSources[0]?.url || null);
       } catch {
         if (!mountedRef.current) return;
         const fallbackSources = buildStreamSources(routeId, mediaType, season, episode);
-        const fallbackUrl = fallbackSources[0]?.url || buildBackupEmbedUrl(routeId, mediaType);
-        setSources(fallbackSources); setPrefetchedUrl(fallbackUrl); setStreamUrl(fallbackUrl); setError("");
+        const safeFallbackSources = prioritizeSampleFallback(fallbackSources);
+        setSources(safeFallbackSources); setPrefetchedUrl(SAMPLE_STREAM_SOURCE.url); setStreamUrl(SAMPLE_STREAM_SOURCE.url); setError("");
       } finally {
         if (mountedRef.current) { setIsScanning(false); setLoading(false); }
       }
@@ -112,16 +115,25 @@ function WatchContent() {
   }, [account, movieId, removeProgress]);
 
   const refreshPlayback = useCallback(async () => {
-    const resolvedId = tmdbId || routeId;
-    const providerContext = { tmdbId: String(resolvedId), mediaType, season, episode, forceRefresh: true } as const;
-    const refreshedSources = resolveStreamSources(providerContext);
-    const refreshed = await prefetchFastestServer(refreshedSources, 1000);
-    const orderedSources = refreshed ? [refreshed, ...refreshedSources.filter((source) => source.url !== refreshed.url)] : refreshedSources;
-    saveResolvedSources(providerContext, orderedSources);
-    setSources(orderedSources);
-    setPrefetchedUrl(refreshed?.url || orderedSources[0]?.url || null);
-    setStreamUrl(refreshed?.url || orderedSources[0]?.url || streamUrl);
-  }, [episode, mediaType, routeId, season, streamUrl, tmdbId]);
+    setIsScanning(true);
+    setError("");
+    try {
+      const resolvedId = tmdbId || routeId;
+      const providerContext = { tmdbId: String(resolvedId), mediaType, season, episode, forceRefresh: true } as const;
+      const refreshedSources = resolveStreamSources(providerContext).filter((source) => isSafeStreamUrl(source.url) && source.url !== SAMPLE_STREAM_SOURCE.url);
+      const orderedSources = [SAMPLE_STREAM_SOURCE, ...refreshedSources];
+      saveResolvedSources(providerContext, orderedSources);
+      setSources(orderedSources);
+      setPrefetchedUrl(SAMPLE_STREAM_SOURCE.url);
+      setStreamUrl(SAMPLE_STREAM_SOURCE.url);
+    } catch {
+      setSources([SAMPLE_STREAM_SOURCE]);
+      setPrefetchedUrl(SAMPLE_STREAM_SOURCE.url);
+      setStreamUrl(SAMPLE_STREAM_SOURCE.url);
+    } finally {
+      setIsScanning(false);
+    }
+  }, [episode, mediaType, routeId, season, tmdbId]);
   if (loading) return <div className="flex min-h-screen items-center justify-center bg-black"><div className="text-center"><div className="mx-auto mb-4 h-12 w-12 animate-spin rounded-full border-4 border-yellow-400 border-t-transparent" /><p className="text-zinc-400">{isScanning ? "Scanning 20 Fast Hindi Servers... (4s max)" : "Preparing playback..."}</p></div></div>;
   if (!streamUrl) return <div className="flex min-h-screen flex-col items-center justify-center bg-black p-8"><p className="mb-4 text-center text-zinc-300">{error || "No Direct Hindi Stream Found. Click below to try Backup Embeds."}</p><button onClick={() => router.back()} className="rounded bg-yellow-400 px-6 py-2 font-semibold text-black">Go Back</button></div>;
   return <VideoPlayer src={streamUrl} sources={sources} title={englishTitle} tmdbId={tmdbId} preferredServerUrl={prefetchedUrl || undefined} isHindiUnavailable={hindiUnavailableFromQuery} poster={poster} onClose={() => router.back()} onProgress={handleProgress} onComplete={handleComplete} onRefresh={refreshPlayback} accountId={account?.id} deviceType={deviceType} />;
