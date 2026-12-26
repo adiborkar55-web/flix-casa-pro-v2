@@ -1,18 +1,33 @@
 export type StreamMediaType = "movie" | "tv";
+export type StreamDubType = "official" | "regional" | "original";
+
+export interface StreamAudioTrackMetadata {
+  language: string;
+  dubType: StreamDubType;
+  verified?: boolean;
+}
 
 export interface StreamSource {
   url: string;
   label: string;
   tier?: "embed";
   hasHindiAudio?: boolean;
+  languages?: string[];
+  verifiedLanguages?: string[];
+  audioTracks?: StreamAudioTrackMetadata[];
+  priority?: number;
   quality?: number;
   seeders?: number;
   verified?: boolean;
+  reachable?: boolean;
+  probeLatencyMs?: number;
 }
 
+export type PreferredAudioLanguage = "hi" | "mr" | "ta" | "te" | "en" | "auto";
+
 export const SAMPLE_STREAM_SOURCE: StreamSource = {
-  url: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-  label: "Sample Playback (Big Buck Bunny)",
+  url: "https://media.w3.org/2010/05/sintel/trailer.mp4",
+  label: "Sample Playback (Sintel Trailer)",
   tier: "embed",
 };
 
@@ -27,6 +42,7 @@ export function isSafeStreamUrl(value: string | null | undefined): boolean {
     const parsed = new URL(normalized);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
     if (parsed.username || parsed.password || BLOCKED_STREAM_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+    if (parsed.hostname === "commondatastorage.googleapis.com" && parsed.pathname === "/gtv-videos-bucket/sample/BigBuckBunny.mp4") return false;
     for (const key of parsed.searchParams.keys()) {
       if (TRACKING_QUERY_KEYS.test(key)) parsed.searchParams.delete(key);
     }
@@ -81,16 +97,46 @@ export function normalizeStreamUrl(value: string | null | undefined): string {
 }
 
 const CHALLENGE_MARKERS = /captcha|cloudflare|checking your browser|verify you are human|access denied|just a moment|attention required/i;
+const DIRECT_MEDIA_PATTERN = /\.(?:mp4|m4v|webm|mkv|m3u8|mpd)(?:[?#]|$)/i;
+
+export function sourceSupportsLanguage(source: StreamSource, language: PreferredAudioLanguage): boolean {
+  if (language === "auto") return true;
+  if (source.audioTracks?.some((track) => track.language.toLowerCase().split(/[-_]/)[0] === language)) return true;
+  if (source.languages?.some((value) => value.toLowerCase().split(/[-_]/)[0] === language)) return true;
+  return language === "hi" && source.hasHindiAudio === true;
+}
+
+export function sourceHasVerifiedLanguage(source: StreamSource, language: PreferredAudioLanguage): boolean {
+  if (language === "auto") return true;
+  if (source.audioTracks?.some((track) => track.verified && track.language.toLowerCase().split(/[-_]/)[0] === language)) return true;
+  if (source.verifiedLanguages?.some((value) => value.toLowerCase().split(/[-_]/)[0] === language)) return true;
+  return language === "hi" && source.hasHindiAudio === true;
+}
+
+export function prioritizeSourcesForLanguage(sources: StreamSource[], language: PreferredAudioLanguage): StreamSource[] {
+  if (language === "auto") return sources;
+  const rank = (source: StreamSource) => {
+    if (sourceSupportsLanguage(source, language)) return 0;
+    if (source.languages?.length || language === "hi" && source.hasHindiAudio !== undefined) return 2;
+    return 1;
+  };
+  return sources
+    .map((source, index) => ({ source, index, rank: rank(source) }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ source }) => source);
+}
 
 function isDirectMediaCandidate(url: string, contentType: string) {
   return /(?:video\/|audio\/|application\/(?:vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)|application\/octet-stream)/i.test(contentType)
     || /\.(?:mp4|m4v|webm|mkv|m3u8|mpd)(?:[?#]|$)/i.test(url);
 }
 
-export async function inspectDirectMediaSource(source: StreamSource, timeoutMs = 1500): Promise<StreamSource | null> {
+export async function inspectDirectMediaSource(source: StreamSource, timeoutMs = 1500, parentSignal?: AbortSignal): Promise<StreamSource | null> {
   const url = normalizeStreamUrl(source.url);
   if (!url || !isSafeStreamUrl(url) || !/\.(?:mp4|m4v|webm|mkv|m3u8|mpd)(?:[?#]|$)/i.test(url)) return null;
   const controller = new AbortController();
+  const abortFromParent = () => controller.abort();
+  parentSignal?.addEventListener("abort", abortFromParent, { once: true });
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, { headers: { Accept: "video/*, audio/*, application/vnd.apple.mpegurl, application/x-mpegURL", Range: "bytes=0-4095" }, signal: controller.signal, cache: "no-store" });
@@ -105,6 +151,7 @@ export async function inspectDirectMediaSource(source: StreamSource, timeoutMs =
     return null;
   } finally {
     window.clearTimeout(timeout);
+    parentSignal?.removeEventListener("abort", abortFromParent);
     controller.abort();
   }
 }
@@ -119,58 +166,125 @@ export function buildStreamSources(
   const movieId = encodeURIComponent(id);
   const routeType = mediaType === "tv" ? "tv" : "movie";
   const seasonParam = season ? `?season=${encodeURIComponent(String(season))}${episode ? `&episode=${encodeURIComponent(String(episode))}` : ""}` : "";
+  const defaults = [
+    { label: "VidSrc CC", url: `https://vidsrc.cc/v2/embed/${routeType}/${movieId}${seasonParam}` },
+    { label: "2Embed", url: `https://www.2embed.cc/embed/${routeType}/${movieId}${seasonParam}` },
+    { label: "VidSrc VIP", url: `https://vidsrc.me/embed/${routeType}?tmdb=${movieId}` },
+    { label: "VidSrc XYZ", url: `https://vidsrc.xyz/embed/${routeType}/${movieId}${seasonParam}` },
+    { label: "VidSrc TO", url: `https://vidsrc.to/embed/${routeType}/${movieId}${seasonParam}` },
+    { label: "EmbedSU", url: `https://embed.su/embed/${routeType}/${movieId}${seasonParam}` },
+    { label: "SmashyStream", url: `https://player.smashy.stream/${routeType}/${movieId}${seasonParam}` },
+  ];
+
+  let configured = defaults;
+  const override = process.env.NEXT_PUBLIC_STREAM_SERVERS?.trim();
+  if (override) {
+    try {
+      const parsed = JSON.parse(override) as unknown;
+      if (Array.isArray(parsed)) {
+        const mapped = parsed.slice(0, 7).flatMap((entry) => {
+          if (typeof entry === "string") return [{ label: "Configured Server", url: entry }];
+          if (!entry || typeof entry !== "object") return [];
+          const value = entry as { label?: unknown; url?: unknown };
+          if (typeof value.url !== "string") return [];
+          return [{ label: typeof value.label === "string" ? value.label : "Configured Server", url: value.url }];
+        });
+        if (mapped.length) configured = mapped;
+      }
+    } catch {
+      // Invalid overrides fall back to the built-in pool.
+    }
+  }
+
+  const interpolate = (url: string) => url
+    .replace(/\$\{tmdbId\}/g, movieId)
+    .replace(/\$\{mediaType\}/g, routeType)
+    .replace(/\$\{season\}/g, season ? encodeURIComponent(String(season)) : "")
+    .replace(/\$\{episode\}/g, episode ? encodeURIComponent(String(episode)) : "");
+
   return [
-    [`https://vidsrc.cc/v2/embed/${routeType}/${movieId}${seasonParam}`, "Server 2 - VidSrc CC"],
-    [SAMPLE_STREAM_SOURCE.url, SAMPLE_STREAM_SOURCE.label],
-    [`https://www.2embed.cc/embed/${routeType}/${movieId}${seasonParam}`, "Server 3 - 2Embed Fast"],
-    [`https://player.smashy.stream/${routeType}/${movieId}${seasonParam}`, "Server 4 - SmashyStream"],
-    [`https://multiembed.mov/directstream.php?video_id=${movieId}&tmdb=1${season ? `&season=${encodeURIComponent(String(season))}` : ""}${episode ? `&episode=${encodeURIComponent(String(episode))}` : ""}`, "Server 5 - SuperEmbed"],
-    [`https://vidsrc.me/embed/${routeType}?tmdb=${movieId}`, "Server 6 - VidSrc VIP"],
-    [`https://vidsrc.xyz/embed/${routeType}?tmdb=${movieId}`, "Server 7 - VidSrc XYZ"],
-    [`https://vidsrc.to/embed/${routeType}/${movieId}${seasonParam}`, "Server 8 - VidSrc TO"],
-    [`https://vidsrc.in/embed/${routeType}/${movieId}${seasonParam}`, "Server 9 - VidSrc IN"],
-    [`https://vidsrc.pm/embed/${routeType}/${movieId}${seasonParam}`, "Server 10 - VidSrc PM"],
-    [`https://vidsrc.net/embed/${routeType}/${movieId}${seasonParam}`, "Server 11 - VidSrc NET"],
-    [`https://vidsrc.stream/embed/${routeType}/${movieId}${seasonParam}`, "Server 12 - VidSrc Stream"],
-    [`https://embed.su/embed/${routeType}/${movieId}${seasonParam}`, "Server 13 - EmbedSU"],
-    [`https://autoembed.co/${routeType}/tmdb/${movieId}${seasonParam}`, "Server 14 - AutoEmbed"],
-    [`https://moviekoda.com/embed/${routeType}/${movieId}${seasonParam}`, "Server 15 - MovieKoda"],
-    [`https://2embed.org/embed/${routeType}/${movieId}${seasonParam}`, "Server 16 - 2Embed Org"],
-    [`https://frembed.live/api/film.php?id=${movieId}`, "Server 17 - FreEmbed"],
-    [`https://vidbinge.dev/embed/${routeType}/${movieId}${seasonParam}`, "Server 18 - VidBinge"],
-    [`https://moviesapi.club/${routeType}/${movieId}${seasonParam}`, "Server 19 - MoviesAPI"],
-    [`https://cinemaos.work/embed/${routeType}/${movieId}${seasonParam}`, "Server 20 - CinemaOS"],
-    [`https://vidsrc.vip/embed/${routeType}/${movieId}${seasonParam}`, "Server 21 - VidSrc VIP Mirror"],
-    [`https://embed.smashystream.com/playere.php?tmdb=${movieId}`, "Server 22 - SmashyStream Embed"],
-    [`https://moviee.tv/embed/${routeType}/${movieId}${seasonParam}`, "Server 23 - Moviee"],
-    [`https://play.videasy.net/${routeType}/${movieId}${seasonParam}`, "Server 24 - Videasy"],
-    [`https://flixverse.org/embed/${routeType}/${movieId}${seasonParam}`, "Server 25 - Flixverse"],
-    [`https://api.123movie.cc/imdb/${movieId}`, "Server 26 - 123Movie"],
-    [`https://streamhub.to/embed/${routeType}/${movieId}${seasonParam}`, "Server 27 - StreamHub"],
-    [`https://vidsrc.stream/embed/${routeType}?tmdb=${movieId}`, "Server 28 - VidSrc Stream Mirror"],
-    [`https://autoembed.cc/embed/${routeType}/${movieId}${seasonParam}`, "Server 29 - AutoEmbed Mirror"],
-    [`https://vidsrc.icu/embed/${routeType}/${movieId}${seasonParam}`, "Server 30 - VidSrc ICU"],
-  ].map(([url, label]) => ({ url, label, tier: "embed" as const }));
+    ...configured.map((server, index) => ({ url: interpolate(server.url), label: server.label || `Server ${index + 1}`, tier: "embed" as const, priority: index })),
+    { url: SAMPLE_STREAM_SOURCE.url, label: SAMPLE_STREAM_SOURCE.label, tier: "embed" as const, priority: configured.length },
+  ];
 }
 
-export async function prefetchFastestServer(sources: StreamSource[], timeoutMs = 4000): Promise<StreamSource | null> {
-  if (!sources.length || typeof window === "undefined") return sources[0] || null;
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const winner = await Promise.any(sources.map(async (source) => {
-      const direct = await inspectDirectMediaSource(source, Math.min(timeoutMs, 1500));
-      if (direct) return direct;
-      if (!/\.(?:mp4|m4v|webm|mkv|m3u8|mpd)(?:[?#]|$)/i.test(source.url)) return source;
-      throw new Error("Unverified media source");
-    }));
-    return isSafeStreamUrl(winner.url) ? winner : sources[0] || null;
-  } catch {
-    return sources[0] || null;
-  } finally {
-    window.clearTimeout(timeout);
-    controller.abort();
-  }
+export interface StreamProbeResult {
+  source: StreamSource;
+  status: "unavailable" | "reachable" | "verified";
+  elapsedMs: number;
+}
+
+export async function probeStreamSources(
+  sources: StreamSource[],
+  timeoutMs = 2200,
+  parentSignal?: AbortSignal,
+): Promise<StreamProbeResult[]> {
+  if (!sources.length || typeof window === "undefined") return [];
+  const candidates = sources
+    .filter((source) => source.url !== SAMPLE_STREAM_SOURCE.url && isSafeStreamUrl(source.url))
+    .slice(0, 7);
+  const probeTimeout = Math.min(Math.max(timeoutMs, 500), 2200);
+  return Promise.all(candidates.map(async (source): Promise<StreamProbeResult> => {
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const abortFromParent = () => controller.abort();
+    parentSignal?.addEventListener("abort", abortFromParent, { once: true });
+    const timeout = window.setTimeout(() => controller.abort(), probeTimeout);
+    try {
+      if (parentSignal?.aborted) throw new DOMException("Probe cancelled", "AbortError");
+      if (DIRECT_MEDIA_PATTERN.test(source.url)) {
+        const checked = await inspectDirectMediaSource(source, Math.min(probeTimeout, 1400), controller.signal);
+        if (checked) {
+          return { source: { ...checked, reachable: true, verified: true }, status: "verified", elapsedMs: Date.now() - startedAt };
+        }
+        const response = await fetch(source.url, {
+          method: "HEAD",
+          mode: "no-cors",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (response.type !== "opaque" && !response.ok) throw new Error(`Server returned ${response.status}`);
+        return { source: { ...source, reachable: true, verified: false }, status: "reachable", elapsedMs: Date.now() - startedAt };
+      }
+
+      const response = await fetch(source.url, {
+        method: "HEAD",
+        mode: "no-cors",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (response.type !== "opaque" && !response.ok) throw new Error(`Server returned ${response.status}`);
+      const verified = response.type !== "opaque";
+      return {
+        source: { ...source, reachable: true, verified },
+        status: verified ? "verified" : "reachable",
+        elapsedMs: Date.now() - startedAt,
+      };
+    } catch {
+      return {
+        source: { ...source, reachable: false },
+        status: "unavailable",
+        elapsedMs: Date.now() - startedAt,
+      };
+    } finally {
+      window.clearTimeout(timeout);
+      parentSignal?.removeEventListener("abort", abortFromParent);
+    }
+  }));
+}
+
+export async function prefetchFastestServer(sources: StreamSource[], timeoutMs = 2200, language: PreferredAudioLanguage = "hi"): Promise<StreamSource | null> {
+  const results = await probeStreamSources(sources, timeoutMs);
+  const available = results.filter((result) => result.status !== "unavailable");
+  available.sort((left, right) => {
+    const rank = (source: StreamSource) => sourceSupportsLanguage(source, language)
+      ? 0
+      : source.languages?.length || language === "hi" && source.hasHindiAudio !== undefined ? 2 : 1;
+    return rank(left.source) - rank(right.source)
+      || Number(right.status === "verified") - Number(left.status === "verified")
+      || left.elapsedMs - right.elapsedMs;
+  });
+  return available[0] ? { ...available[0].source, probeLatencyMs: available[0].elapsedMs } : null;
 }
 
 export async function prefetchStreamSources(tmdbId: string | number, mediaType: StreamMediaType = "movie", season?: string | number, episode?: string | number): Promise<StreamSource[]> {

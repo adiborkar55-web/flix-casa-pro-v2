@@ -16,6 +16,8 @@ interface LocalAccountRecord {
 interface LoginResponse {
   account?: GoogleAccount;
   error?: string;
+  code?: string;
+  supabaseSession?: { access_token: string; refresh_token: string };
 }
 
 const LOCAL_ACCOUNTS_KEY = "flixcasa_local_accounts_v1";
@@ -125,6 +127,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       const parsed = await readSafeApiResponse<LoginResponse>(response);
       if (response.status === 403) throw new Error("This account is blocked. Contact support.");
+      if (parsed.data?.code === "AUTH_BACKEND_UNCONFIGURED") {
+        throw new Error(parsed.data.error || "Cross-device authentication is not configured.");
+      }
       if (response.status === 404 || response.status === 405 || response.status === 501 || response.status >= 500) {
         shouldUseLocalFallback = true;
       } else if (!parsed.isJson || !parsed.data) {
@@ -133,7 +138,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       } else if (response.ok && parsed.data.account) {
         const account = parsed.data.account;
         if (supabase) {
-          if (mode === "signup") {
+          if (parsed.data.supabaseSession) {
+            const { error } = await supabase.auth.setSession(parsed.data.supabaseSession);
+            if (error) throw new Error("Account signed in, but its cloud session could not be established. Please retry.");
+          } else if (mode === "signup") {
             await supabase.auth.signUp({ email, password, options: { data: { name: account.name, picture: account.picture } } }).catch(() => undefined);
           } else {
             await supabase.auth.signInWithPassword({ email, password }).catch(() => undefined);
@@ -235,7 +243,7 @@ export const useSettingsStore = create<{
   hydrate: (accountId: string) => Promise<void>;
   persist: (accountId: string) => Promise<void>;
 }>((set, get) => ({
-  settings: { theme: "dark", audioPriority: "auto", qualityPreference: "auto", autoPlayNext: true, autoSelectServer: true },
+  settings: { theme: "dark", audioPriority: "auto", qualityPreference: "auto", autoPlayNext: true, autoSelectServer: true, customUiEnabled: true },
 
   updateSettings: (partial) => {
     set((s) => ({ settings: { ...s.settings, ...partial } }));
@@ -243,7 +251,7 @@ export const useSettingsStore = create<{
 
   hydrate: async (accountId) => {
     const stored = await getEncryptedItem<UserSettings>("settings", accountId);
-    if (stored) set({ settings: stored });
+    if (stored) set({ settings: { ...stored, customUiEnabled: stored.customUiEnabled ?? true } });
   },
 
   persist: async (accountId) => {

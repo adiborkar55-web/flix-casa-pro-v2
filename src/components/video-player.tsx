@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Pause, Play, RefreshCw, Settings, X } from "lucide-react";
+import { Settings } from "lucide-react";
 import Hls from "hls.js";
-import { isSafeStreamUrl, normalizeStreamUrl, type StreamSource } from "@/lib/stream";
+import { isSafeStreamUrl, normalizeStreamUrl, prioritizeSourcesForLanguage, probeStreamSources, SAMPLE_STREAM_SOURCE, type PreferredAudioLanguage, type StreamSource } from "@/lib/stream";
 import { getPlayerRemoteConfig, resolvePlayerServers, type PlayerRemoteConfig } from "@/lib/player-config";
+import { createPlaybackCatalogEntry, resolvePlaybackCatalog } from "@/lib/playback/catalog";
 import type { DeviceType } from "@/hooks/use-device-type";
 import { upsertPlaybackProgress } from "@/lib/supabase-sync";
 import { useProfileStore } from "@/stores/profile-store";
@@ -15,6 +16,10 @@ interface VideoPlayerProps {
   sources?: StreamSource[];
   title: string;
   tmdbId?: string | number | null;
+  mediaType?: "movie" | "tv";
+  releaseYear?: string;
+  imdbId?: string;
+  originalLanguage?: string;
   poster?: string;
   preferredServerUrl?: string;
   isHindiUnavailable?: boolean;
@@ -24,6 +29,8 @@ interface VideoPlayerProps {
   accountId?: string;
   deviceType?: DeviceType;
   onRefresh?: (resumeAt: number) => Promise<void> | void;
+  autoSelectServer?: boolean;
+  customUiEnabled?: boolean;
 }
 
 function formatTime(seconds: number) {
@@ -44,24 +51,40 @@ function cleanTmdbId(value: string | number | null | undefined) {
   return String(value).trim().replace(/[^0-9]/g, "");
 }
 
-export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServerUrl, isHindiUnavailable = false, onClose, onProgress, onComplete, accountId, deviceType = "desktop", onRefresh }: VideoPlayerProps) {
+const AUDIO_LANGUAGE_STORAGE_KEY = "flixcasa_preferred_audio_language_v1";
+const AUDIO_LANGUAGE_OPTIONS: { value: PreferredAudioLanguage; label: string }[] = [
+  { value: "hi", label: "Hindi" },
+  { value: "mr", label: "Marathi" },
+  { value: "ta", label: "Tamil" },
+  { value: "te", label: "Telugu" },
+  { value: "en", label: "English" },
+  { value: "auto", label: "Auto" },
+];
+
+function audioLanguageLabel(language: PreferredAudioLanguage) {
+  return AUDIO_LANGUAGE_OPTIONS.find((option) => option.value === language)?.label || language;
+}
+
+export function VideoPlayer({ src, sources, title, tmdbId, mediaType = "movie", releaseYear, imdbId, originalLanguage, poster, preferredServerUrl, isHindiUnavailable = false, onClose, onProgress, onComplete, accountId, deviceType = "desktop", onRefresh, autoSelectServer = true, customUiEnabled = true }: VideoPlayerProps) {
   const [currentServerIndex, setCurrentServerIndex] = useState(0);
-  const [isAutoMode, setIsAutoMode] = useState(true);
-  const [showServerMenu, setShowServerMenu] = useState(false);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [statusText, setStatusText] = useState("Probing servers...");
-  const [statusBannerVisible, setStatusBannerVisible] = useState(true);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [seekFeedback, setSeekFeedback] = useState<number | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [resumeAt, setResumeAt] = useState(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
-  const [englishFallbackNotice, setEnglishFallbackNotice] = useState(false);
-  const [hasManualSelection, setHasManualSelection] = useState(false);
+  const [languageNotice, setLanguageNotice] = useState<string | null>(null);
+  const [autoSelectedServerUrl, setAutoSelectedServerUrl] = useState<string | null>(null);
+  const [probeComplete, setProbeComplete] = useState(false);
+  const [audioPreferenceReady, setAudioPreferenceReady] = useState(false);
   const [remoteConfig, setRemoteConfig] = useState<PlayerRemoteConfig | null>(null);
   const controlsTimeoutRef = useRef<number | null>(null);
+  const blurTimeoutRef = useRef<number | null>(null);
   const trackingRef = useRef<number | null>(null);
-  const manualSelectionRef = useRef(false);
+  const sourceLockedRef = useRef(false);
+  const fallbackAttemptedRef = useRef(false);
+  const probeControllerRef = useRef<AbortController | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const tapTimerRef = useRef<number | null>(null);
@@ -72,27 +95,28 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   const playbackRateRef = useRef(1);
   const qualityRef = useRef("Auto");
   const [playbackRate, setPlaybackRate] = useState(1);
-  const [preferredLanguage, setPreferredLanguage] = useState<"Hindi" | "English" | "Auto">("Hindi");
+  const [preferredLanguage, setPreferredLanguage] = useState<PreferredAudioLanguage>("hi");
   const [subtitleTrack, setSubtitleTrack] = useState("Off");
   const [quality, setQuality] = useState("Auto");
-  const [isScanning, setIsScanning] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showPosterBackdrop, setShowPosterBackdrop] = useState(false);
   const [mediaReady, setMediaReady] = useState(false);
   const [playbackError, setPlaybackError] = useState(false);
   const [playbackAttempt, setPlaybackAttempt] = useState(0);
+  const failoverWaitRef = useRef<number | null>(null);
   const activeProfileId = useProfileStore((state) => state.activeProfile?.id ?? null);
-  const scanStartedRef = useRef(false);
   const completionHandledRef = useRef(false);
+  const playbackStartedRef = useRef(false);
   const fullscreenAttemptedRef = useRef(false);
 
   const cleanId = cleanTmdbId(tmdbId);
-  const storageKey = cleanId ? `flixcasa_resume_${cleanId}` : "";
-  const audioHintText = remoteConfig?.audioHint || "Hindi default. Alternate tracks may be available in the player settings.";
+  const storageKey = cleanId
+    ? `flixcasa_resume_${accountId || "guest"}_${cleanId}_${mediaType}`
+    : "";
 
   const servers = useMemo(() => {
-    const configured = cleanId ? resolvePlayerServers(cleanId, remoteConfig) : [];
-    const supplied = sources?.map((source) => ({ label: source.label, url: normalizeStreamUrl(source.url) })).filter((source) => source.url && isSafeStreamUrl(source.url)) || [];
+    const configured = cleanId ? resolvePlayerServers(cleanId, remoteConfig, mediaType) : [];
+    const supplied = sources?.map((source) => ({ ...source, url: normalizeStreamUrl(source.url) })).filter((source) => source.url && isSafeStreamUrl(source.url)) || [];
     const combined = [...supplied, ...configured].filter((server) => isSafeStreamUrl(server.url));
     if (combined.length) {
       const seen = new Set<string>();
@@ -114,31 +138,24 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
     }
     const fallbackUrl = normalizeStreamUrl(src);
     return fallbackUrl ? [{ label: "Fallback Source", url: fallbackUrl }] : [];
-  }, [cleanId, sources, src, remoteConfig]);
-
-  const directServers = useMemo(
-    () => servers.filter((server) => !/legacy\s*embed/i.test(server.label)),
-    [servers],
-  );
-  const legacyServers = useMemo(
-    () => servers.filter((server) => /legacy\s*embed/i.test(server.label)),
-    [servers],
-  );
+  }, [cleanId, mediaType, sources, src, remoteConfig]);
 
   const activeSrc = useMemo(() => {
-    const normalizedPreferredUrl = normalizeStreamUrl(preferredServerUrl);
-    if (normalizedPreferredUrl && isSafeStreamUrl(normalizedPreferredUrl) && !hasManualSelection) return appendResumeParam(normalizedPreferredUrl, resumeAt);
+    const normalizedPreferredUrl = normalizeStreamUrl(autoSelectedServerUrl || preferredServerUrl);
+    if (normalizedPreferredUrl && isSafeStreamUrl(normalizedPreferredUrl)) {
+      return appendResumeParam(normalizedPreferredUrl, normalizedPreferredUrl === SAMPLE_STREAM_SOURCE.url ? 0 : resumeAt);
+    }
     const server = servers[currentServerIndex];
     if (!server?.url) return "";
-    return appendResumeParam(server.url, resumeAt);
-  }, [hasManualSelection, preferredServerUrl, servers, currentServerIndex, resumeAt]);
+    return appendResumeParam(server.url, server.url === SAMPLE_STREAM_SOURCE.url ? 0 : resumeAt);
+  }, [autoSelectedServerUrl, preferredServerUrl, servers, currentServerIndex, resumeAt]);
   const isNativeSource = /\.(?:m3u8|mp4|webm)(?:[?#]|$)/i.test(activeSrc);
+  const isSampleSource = activeSrc.startsWith(SAMPLE_STREAM_SOURCE.url);
 
   useEffect(() => {
     setMediaReady(false);
     iframeLoadedRef.current = false;
     setPlaybackError(false);
-    setStatusBannerVisible(true);
     completionHandledRef.current = false;
   }, [activeSrc]);
 
@@ -153,15 +170,24 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   }, []);
 
   const saveResumeTime = useCallback(
-    (seconds: number) => {
+    (seconds: number, duration = 0) => {
       if (!storageKey) return;
       try {
-        window.localStorage.setItem(storageKey, String(Math.max(0, Math.floor(seconds))));
+        window.localStorage.setItem(storageKey, JSON.stringify({
+          currentTime: Math.max(0, seconds),
+          duration: Math.max(0, duration),
+          language: preferredLanguage,
+          title,
+          mediaType,
+          accountId: accountId || null,
+          tmdbId: cleanId,
+          updatedAt: new Date().toISOString(),
+        }));
       } catch {
         // ignore localStorage errors
       }
     },
-    [storageKey],
+    [accountId, cleanId, mediaType, preferredLanguage, storageKey, title],
   );
 
   useEffect(() => {
@@ -193,10 +219,37 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   }, []);
 
   useEffect(() => {
+    try {
+      const savedLanguage = window.localStorage.getItem(AUDIO_LANGUAGE_STORAGE_KEY);
+      if (AUDIO_LANGUAGE_OPTIONS.some((option) => option.value === savedLanguage)) setPreferredLanguage(savedLanguage as PreferredAudioLanguage);
+    } catch {
+      // Local storage is optional.
+    } finally {
+      setAudioPreferenceReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!audioPreferenceReady) return;
+    try {
+      window.localStorage.setItem(AUDIO_LANGUAGE_STORAGE_KEY, preferredLanguage);
+    } catch {
+      // Local storage is optional.
+    }
+  }, [audioPreferenceReady, preferredLanguage]);
+
+  useEffect(() => {
     if (!storageKey) return;
     try {
       const stored = window.localStorage.getItem(storageKey);
-      const seconds = stored ? Number(stored) : 0;
+      if (!stored) return;
+      let seconds = 0;
+      try {
+        const parsed = JSON.parse(stored) as { currentTime?: unknown };
+        seconds = typeof parsed.currentTime === "number" ? parsed.currentTime : 0;
+      } catch {
+        seconds = Number(stored);
+      }
       if (!Number.isNaN(seconds) && seconds > 0) {
         setCurrentTime(seconds);
         setResumeAt(seconds);
@@ -239,17 +292,11 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   }, [currentTime, saveResumeTime, storageKey]);
 
   useEffect(() => {
-    if (!englishFallbackNotice) return;
-    const timeout = window.setTimeout(() => setEnglishFallbackNotice(false), 3000);
-    return () => window.clearTimeout(timeout);
-  }, [englishFallbackNotice]);
-
-  useEffect(() => {
-    if (isHindiUnavailable) setEnglishFallbackNotice(true);
+    if (isHindiUnavailable) setLanguageNotice("Hindi audio was reported unavailable for this title. Choose another audio option or retry.");
   }, [isHindiUnavailable]);
 
   useEffect(() => {
-    if (!preferredServerUrl || manualSelectionRef.current) return;
+    if (!preferredServerUrl) return;
     const preferredIndex = servers.findIndex((server) => server.url === preferredServerUrl);
     if (preferredIndex < 0) return;
     setCurrentServerIndex(preferredIndex);
@@ -257,16 +304,83 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   }, [preferredServerUrl, servers]);
 
   useEffect(() => {
-    if (scanStartedRef.current || !servers.length || manualSelectionRef.current) return;
-    scanStartedRef.current = true;
-    setIsScanning(false);
-    setStatusText(preferredServerUrl ? "Playing prefetched server" : "Playing selected source");
-  }, [preferredServerUrl, servers]);
+    if (!servers.length || !audioPreferenceReady) return;
+    if (!autoSelectServer) {
+      const preferredIndex = preferredServerUrl ? servers.findIndex((server) => server.url === preferredServerUrl) : -1;
+      const selectedIndex = preferredIndex >= 0 ? preferredIndex : 0;
+      setCurrentServerIndex(selectedIndex);
+      setAutoSelectedServerUrl(null);
+      setStatusText(`Manual server: ${servers[selectedIndex]?.label || "Server 1"}`);
+      sourceLockedRef.current = true;
+      fallbackAttemptedRef.current = false;
+      setProbeComplete(true);
+      return;
+    }
+    let isActive = true;
+    probeControllerRef.current?.abort();
+    const controller = new AbortController();
+    probeControllerRef.current = controller;
+    sourceLockedRef.current = false;
+    fallbackAttemptedRef.current = false;
+    setProbeComplete(false);
+    const candidates = prioritizeSourcesForLanguage(
+      servers.filter((server) => server.url !== SAMPLE_STREAM_SOURCE.url),
+      preferredLanguage,
+    );
+    if (candidates.length > 0) setStatusText(`Checking ${Math.min(candidates.length, 7)} sources in parallel...`);
 
-  useEffect(() => {
-    const timeout = window.setTimeout(() => setStatusBannerVisible(false), 2000);
-    return () => window.clearTimeout(timeout);
-  }, [activeSrc]);
+    const catalog = createPlaybackCatalogEntry({
+      tmdbId: cleanId,
+      imdbId,
+      title,
+      year: releaseYear,
+      mediaType,
+      originalLanguage,
+      sources: candidates,
+    });
+    void resolvePlaybackCatalog(catalog, preferredLanguage, 1800, controller.signal).then((resolution) => {
+      if (!isActive) return;
+      const winner = resolution.winner;
+      if (!winner) {
+        fallbackAttemptedRef.current = true;
+        sourceLockedRef.current = true;
+        setAutoSelectedServerUrl(SAMPLE_STREAM_SOURCE.url);
+        setCurrentServerIndex(Math.max(0, servers.findIndex((server) => server.url === SAMPLE_STREAM_SOURCE.url)));
+        setStatusText("No reachable title source; using the safe fallback sample.");
+        setLanguageNotice(resolution.notice || "No playable title mirror responded. Using a sample clip instead.");
+        if (preferredLanguage === "hi" && resolution.notice) setPreferredLanguage("en");
+        setProbeComplete(true);
+        return;
+      }
+
+      sourceLockedRef.current = true;
+      setAutoSelectedServerUrl(winner.url);
+      const winnerIndex = servers.findIndex((server) => server.url === winner.url);
+      if (winnerIndex >= 0) setCurrentServerIndex(winnerIndex);
+      setStatusText(`${winner.label} · ${winner.verified ? "media verified" : "reachable; playback unverified"}`);
+      setLanguageNotice(resolution.notice);
+      if (preferredLanguage === "hi" && resolution.notice) {
+        setPreferredLanguage("en");
+        setLanguageNotice("Hindi unavailable on current mirrors. Trying English.");
+      }
+      setProbeComplete(true);
+    }).catch(() => {
+      if (!isActive) return;
+      fallbackAttemptedRef.current = true;
+      sourceLockedRef.current = true;
+      setAutoSelectedServerUrl(SAMPLE_STREAM_SOURCE.url);
+      setCurrentServerIndex(Math.max(0, servers.findIndex((server) => server.url === SAMPLE_STREAM_SOURCE.url)));
+      setStatusText("Source check unavailable; using the safe fallback sample.");
+      setLanguageNotice("Unable to verify a title mirror. Using a sample clip instead.");
+      setProbeComplete(true);
+    });
+
+    return () => {
+      isActive = false;
+      controller.abort();
+      if (probeControllerRef.current === controller) probeControllerRef.current = null;
+    };
+  }, [audioPreferenceReady, autoSelectServer, preferredServerUrl, imdbId, mediaType, originalLanguage, preferredLanguage, releaseYear, servers, title, cleanId]);
 
   useEffect(() => {
     if (!videoRef.current) return;
@@ -330,6 +444,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
 
   useEffect(() => () => {
     if (controlsTimeoutRef.current) window.clearTimeout(controlsTimeoutRef.current);
+    if (failoverWaitRef.current) window.clearTimeout(failoverWaitRef.current);
     if (trackingRef.current) window.clearInterval(trackingRef.current);
     if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
     hlsRef.current?.destroy();
@@ -374,7 +489,8 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   useEffect(() => {
     const originalOpen = window.open;
     const onBlur = () => {
-      window.setTimeout(() => {
+      if (blurTimeoutRef.current) window.clearTimeout(blurTimeoutRef.current);
+      blurTimeoutRef.current = window.setTimeout(() => {
         if (document.hidden) return;
         window.focus?.();
       }, 100);
@@ -412,6 +528,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
 
     return () => {
       window.open = originalOpen;
+      if (blurTimeoutRef.current) window.clearTimeout(blurTimeoutRef.current);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("click", blockExternalNavigation, true);
       document.removeEventListener("keydown", blockExternalNavigation, true);
@@ -420,33 +537,65 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
 
   const handleIframeLoad = () => {
     iframeLoadedRef.current = true;
-    setStatusText(`Loaded ${servers[currentServerIndex]?.label || "Server"}; waiting for player...`);
+    sourceLockedRef.current = true;
+    setMediaReady(true);
+    setStatusText(`Locked on ${servers[currentServerIndex]?.label || "selected source"}.`);
     showControls();
   };
 
-  const autoSwitchServer = useCallback(() => {
-    if (currentServerIndex < servers.length - 1) {
-      setResumeAt(currentTimeRef.current);
-      setHasManualSelection(true);
-      setCurrentServerIndex((index) => index + 1);
-      setStatusText(`Switching to ${servers[currentServerIndex + 1]?.label || "next server"}...`);
+  const handleSourceFailure = useCallback(() => {
+    if (playbackStartedRef.current && !isSampleSource) {
+      setStatusText("Playback interrupted; checking for a confirmed failure...");
+      setLanguageNotice("Waiting for playback to recover before considering another source.");
+      if (failoverWaitRef.current) window.clearTimeout(failoverWaitRef.current);
+      failoverWaitRef.current = window.setTimeout(() => {
+        const failedUrl = servers[currentServerIndex]?.url;
+        const remaining = servers.filter((server) => server.url !== failedUrl && server.url !== SAMPLE_STREAM_SOURCE.url);
+        void probeStreamSources(remaining, 1800).then((results) => {
+          const winner = results.find((result) => result.status !== "unavailable")?.source;
+          if (winner) {
+            const index = servers.findIndex((server) => server.url === winner.url);
+            if (index >= 0) setCurrentServerIndex(index);
+            setAutoSelectedServerUrl(winner.url);
+            setResumeAt(currentTimeRef.current);
+            setStatusText(`Resuming on ${winner.label}.`);
+            setLanguageNotice(null);
+            setPlaybackError(false);
+            setProbeComplete(true);
+            return;
+          }
+          if (!fallbackAttemptedRef.current) {
+            fallbackAttemptedRef.current = true;
+            const sampleIndex = servers.findIndex((server) => server.url === SAMPLE_STREAM_SOURCE.url);
+            if (sampleIndex >= 0) setCurrentServerIndex(sampleIndex);
+            setAutoSelectedServerUrl(SAMPLE_STREAM_SOURCE.url);
+            setProbeComplete(true);
+            setStatusText("Using safe fallback source.");
+            setLanguageNotice("Please wait 2 seconds then playback will resume from the saved timestamp.");
+          } else {
+            setStatusText("Playback source unavailable.");
+            setPlaybackError(true);
+          }
+        });
+      }, 8000);
       return;
     }
-    setStatusText("All configured servers are unavailable.");
+    setStatusText("Playback source unavailable. Retry to reconnect.");
     setPlaybackError(true);
-  }, [currentServerIndex, servers]);
+  }, [currentServerIndex, isSampleSource, servers]);
 
   const handleRefresh = useCallback(async () => {
     const resume = currentTimeRef.current;
     saveResumeTime(resume);
     setResumeAt(resume);
     setPlaybackError(false);
+    playbackStartedRef.current = false;
     setMediaReady(false);
-    setStatusBannerVisible(true);
     setIsPlaying(true);
     setCurrentServerIndex(0);
-    setHasManualSelection(false);
-    manualSelectionRef.current = false;
+    sourceLockedRef.current = false;
+    fallbackAttemptedRef.current = false;
+    setProbeComplete(false);
     completionHandledRef.current = false;
     setPlaybackAttempt((attempt) => attempt + 1);
     setIsRefreshing(true);
@@ -462,27 +611,26 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
       setStatusText("Playback could not be refreshed.");
     } finally {
       setIsRefreshing(false);
-      setStatusBannerVisible(true);
       showControls();
     }
   }, [onRefresh, saveResumeTime, showControls]);
 
   const handleIframeError = () => {
-    autoSwitchServer();
+    handleSourceFailure();
   };
 
   const handleNativeError = () => {
-    autoSwitchServer();
+    handleSourceFailure();
   };
 
   useEffect(() => {
     if (!activeSrc || isNativeSource) return;
     iframeLoadedRef.current = false;
     const timeout = window.setTimeout(() => {
-      if (!mediaReady) autoSwitchServer();
-    }, 10000);
+      if (!iframeLoadedRef.current) handleSourceFailure();
+    }, 4500);
     return () => window.clearTimeout(timeout);
-  }, [activeSrc, autoSwitchServer, isNativeSource, mediaReady]);
+  }, [activeSrc, handleSourceFailure, isNativeSource]);
 
   const seekBy = (seconds: number) => {
     if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime + seconds);
@@ -510,19 +658,15 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
     seekBy(event.clientX - bounds.left < bounds.width / 2 ? -10 : 10);
   };
 
-  const handleManualSelect = (index: number) => {
-    setIsAutoMode(false);
-    setHasManualSelection(true);
-    setShowServerMenu(false);
-    manualSelectionRef.current = true;
-    setResumeAt(currentTime);
-    setCurrentServerIndex(index);
-    const selectedUrl = servers[index]?.url;
-    setStatusText(`Loading Server ${index + 1}...`);
-    const value = `${servers[index]?.label || ""} ${selectedUrl || ""}`.toLowerCase();
-    if (!/hindi|\bhi\b|[?&](?:ds_)?lang(?:uage)?=hi(?:&|$)/i.test(value)) {
-      setEnglishFallbackNotice(true);
-    }
+  const handleLanguageChange = (language: PreferredAudioLanguage) => {
+    setPreferredLanguage(language);
+    setAutoSelectedServerUrl(null);
+    sourceLockedRef.current = false;
+    fallbackAttemptedRef.current = false;
+    setProbeComplete(false);
+    setPlaybackError(false);
+    setLanguageNotice(null);
+    setStatusText(`Checking sources for ${language === "auto" ? "Auto" : audioLanguageLabel(language)} audio...`);
     showControls();
   };
 
@@ -616,110 +760,42 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
   }, [seekFeedback]);
 
   return (
-    <div ref={playerRootRef} data-device={deviceType} className={`fixed inset-0 z-[60] flex flex-col bg-transparent ${deviceType === "tv" ? "[& button]:min-h-12 [& button]:min-w-12" : ""}`} style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }} onMouseMove={onContainerInteraction} onClick={onContainerInteraction} onKeyDown={handlePlayerKeyDown} tabIndex={-1}>
-      {englishFallbackNotice && (
-        <div role="status" className="absolute inset-x-0 top-0 z-[10000] bg-yellow-400 px-4 py-3 text-center text-sm font-semibold text-black shadow-lg">
-          Hindi audio not available on this server. Playing in default audio.
+    <div ref={playerRootRef} data-device={deviceType} data-media-type={mediaType} data-tmdb-id={cleanId} data-release-year={releaseYear || undefined} data-imdb-id={imdbId || undefined} className={`fixed inset-0 z-[60] flex flex-col bg-transparent ${deviceType === "tv" ? "[& button]:min-h-12 [& button]:min-w-12" : ""}`} style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }} onMouseMove={onContainerInteraction} onClick={onContainerInteraction} onKeyDown={handlePlayerKeyDown} tabIndex={-1}>
+      {onClose && (
+        <button type="button" onClick={onClose} aria-label="Close player" title="Close player" className={`fixed right-3 top-3 z-[10001] flex h-11 w-11 items-center justify-center rounded-full bg-black/70 text-2xl leading-none text-white shadow-lg transition-opacity duration-200 hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}>×</button>
+      )}
+      {languageNotice && (
+        <div role="status" className="pointer-events-none fixed inset-x-0 bottom-20 z-[10000] mx-auto w-fit max-w-[min(92vw,40rem)] rounded bg-black/75 px-4 py-2 text-center text-xs text-white shadow-lg">
+          {languageNotice}
         </div>
       )}
-      <div className={`relative overflow-visible z-[9999] flex items-center justify-between bg-transparent px-4 py-3 text-sm text-white transition-opacity duration-200 ${controlsVisible ? "opacity-100" : "opacity-0"}`} style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-zinc-400">{title}</span>
-          <span className="rounded-full border border-zinc-700 bg-zinc-900/80 px-2.5 py-1 text-[11px] uppercase tracking-wide text-zinc-300">{isAutoMode ? "Auto" : "Manual"}</span>
-          {statusBannerVisible && <span className="text-xs text-zinc-400">{isScanning ? `Scanning ${servers.length} Fast Hindi Servers... (4s max)` : statusText}</span>}
-          <span className="text-[11px] text-zinc-500">Audio: {remoteConfig?.defaultLanguage === "hi" ? "Hindi default" : "Auto"} • {audioHintText}</span>
-        </div>
-        <div className="flex items-center gap-2">
+      <div className={`fixed bottom-4 right-4 z-[10000] flex items-center gap-2 transition-opacity duration-200 ${controlsVisible ? "opacity-100" : "opacity-0"}`}>
+        <span className="max-w-[45vw] truncate rounded bg-black/65 px-3 py-2 text-xs text-white/80">{statusText}</span>
+        {customUiEnabled && <div className="relative">
           <button
-            onClick={() => void handleRefresh()}
-            disabled={isRefreshing}
-            className="rounded border border-zinc-700 bg-zinc-900/80 p-2 text-zinc-200 hover:bg-zinc-800 focus:outline-none focus:ring-4 focus:ring-yellow-400 disabled:opacity-50"
-            aria-label="Refresh broken playback link"
-            title="Not playing? Refresh link"
+            type="button"
+            onClick={() => setShowSettingsMenu((visible) => !visible)}
+            className="rounded bg-black/70 p-2 text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400"
+            aria-label="Playback audio and settings"
+            title="Audio and settings"
           >
-            <RefreshCw className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} />
+            <Settings className="h-4 w-4" />
           </button>
-          <button
-            onClick={() => {
-              setIsPlaying((prev) => !prev);
-              showControls();
-            }}
-            className="rounded border border-zinc-700 bg-zinc-900/80 p-2 text-zinc-200 hover:bg-zinc-800 focus:outline-none focus:ring-4 focus:ring-yellow-400"
-            aria-label={isPlaying ? "Pause playback" : "Resume playback"}
-          >
-            {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-          </button>
-          <div className="relative">
-            <button
-              onClick={() => {
-                setShowServerMenu((prev) => !prev);
-                showControls();
-              }}
-              className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900/80 px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800 focus:outline-none focus:ring-4 focus:ring-yellow-400"
-            >
-              Select Server
-              <ChevronDown className="h-4 w-4" />
-            </button>
-            {showServerMenu && (
-              <div className="absolute right-0 mt-2 max-h-[70vh] min-w-[180px] overflow-y-auto rounded border border-zinc-800 bg-zinc-950/95 p-1 shadow-xl z-[9999]">
-                {directServers.map((server) => {
-                  const index = servers.indexOf(server);
-                  return <button
-                    key={`${server.url}-${index}`}
-                    onClick={() => handleManualSelect(index)}
-                    className={`block w-full rounded px-3 py-2 text-left text-sm transition ${currentServerIndex === index ? "bg-yellow-400 text-black" : "text-zinc-200 hover:bg-zinc-800"}`}
-                  >
-                    {server.label}
-                  </button>;
-                })}
-                {legacyServers.length > 0 && <div className="border-t border-zinc-800 px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Backup Embeds</div>}
-                {legacyServers.map((server) => {
-                  const index = servers.indexOf(server);
-                  return <button
-                    key={`${server.url}-${index}`}
-                    onClick={() => handleManualSelect(index)}
-                    className={`block w-full rounded px-3 py-2 text-left text-sm transition ${currentServerIndex === index ? "bg-yellow-400 text-black" : "text-zinc-200 hover:bg-zinc-800"}`}
-                  >
-                    {server.label}
-                  </button>;
-                })}
-              </div>
-            )}
-          </div>
-          <div className="relative">
-            <button
-              onClick={() => setShowSettingsMenu((visible) => !visible)}
-              className="rounded border border-zinc-700 bg-zinc-900/80 p-2 text-zinc-200 hover:bg-zinc-800 focus:outline-none focus:ring-4 focus:ring-yellow-400"
-              aria-label="Open playback settings"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
-            {showSettingsMenu && (
-              <div className="absolute right-0 top-full z-[9999] mt-2 grid min-w-[220px] gap-2 rounded border border-zinc-800 bg-zinc-950 p-3 shadow-xl">
-                <label className="text-xs text-zinc-400">Speed<select value={playbackRate} onChange={(event) => { const next = Number(event.target.value); playbackRateRef.current = next; setPlaybackRate(next); }} className="mt-1 w-full rounded bg-zinc-900 px-2 py-1 text-white"><option value="0.5">0.5x</option><option value="1">1.0x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
-                <label className="text-xs text-zinc-400">Audio<select value={preferredLanguage} onChange={(event) => setPreferredLanguage(event.target.value as "Hindi" | "English" | "Auto")} className="mt-1 w-full rounded bg-zinc-900 px-2 py-1 text-white"><option>Hindi</option><option>English</option><option>Auto</option></select></label>
-                <label className="text-xs text-zinc-400">Subtitles<select value={subtitleTrack} onChange={(event) => setSubtitleTrack(event.target.value)} className="mt-1 w-full rounded bg-zinc-900 px-2 py-1 text-white"><option>Off</option><option>English</option><option>Hindi</option></select></label>
-                <label className="text-xs text-zinc-400">Quality<select value={quality} onChange={(event) => { const next = event.target.value; qualityRef.current = next; setQuality(next); }} className="mt-1 w-full rounded bg-zinc-900 px-2 py-1 text-white"><option>Auto</option><option value="2160">4K</option><option>1080p</option><option>720p</option><option>480p</option><option>128p</option></select></label>
-              </div>
-            )}
-          </div>
-          {onClose && (
-            <button
-              onClick={onClose}
-              className="rounded p-2 text-zinc-300 hover:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-yellow-400"
-              aria-label="Close player"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          )}
-        </div>
+          {showSettingsMenu && <div className="absolute bottom-full right-0 mb-2 grid min-w-[220px] gap-2 rounded border border-white/10 bg-zinc-950/95 p-3 text-white shadow-xl">
+            <label className="text-xs text-zinc-400">Audio<select value={preferredLanguage} onChange={(event) => handleLanguageChange(event.target.value as PreferredAudioLanguage)} className="mt-1 w-full rounded bg-zinc-900 px-2 py-1 text-white">{AUDIO_LANGUAGE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.value === "hi" ? `${option.label} (default)` : option.label}</option>)}</select></label>
+            <label className="text-xs text-zinc-400">Speed<select value={playbackRate} onChange={(event) => { const next = Number(event.target.value); playbackRateRef.current = next; setPlaybackRate(next); }} className="mt-1 w-full rounded bg-zinc-900 px-2 py-1 text-white"><option value="0.5">0.5x</option><option value="1">1.0x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
+            <label className="text-xs text-zinc-400">Subtitles<select value={subtitleTrack} onChange={(event) => setSubtitleTrack(event.target.value)} className="mt-1 w-full rounded bg-zinc-900 px-2 py-1 text-white"><option>Off</option><option>English</option><option>Hindi</option></select></label>
+            <label className="text-xs text-zinc-400">Quality<select value={quality} onChange={(event) => { const next = event.target.value; qualityRef.current = next; setQuality(next); }} className="mt-1 w-full rounded bg-zinc-900 px-2 py-1 text-white"><option>Auto</option><option value="2160">4K</option><option>1080p</option><option>720p</option><option>480p</option><option>128p</option></select></label>
+          </div>}
+        </div>}
       </div>
       <div className="z-50 relative w-screen h-screen overflow-hidden bg-transparent" style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }} onClick={handleTap} onDoubleClick={handleDoubleTap}>
+        {!probeComplete && <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/70 text-sm text-white/80" role="status">Checking a playback source...</div>}
         {poster && showPosterBackdrop && !mediaReady && (
           <div className="absolute inset-0 z-10 bg-cover bg-center bg-no-repeat" style={{ backgroundImage: `url(${poster})`, filter: "brightness(0.45) saturate(1.1)" }} />
         )}
         {!activeSrc && <div className="absolute inset-0 z-40 flex items-center justify-center bg-transparent" role="status"><div className="h-10 w-10 animate-spin rounded-full border-4 border-yellow-400 border-t-transparent" /></div>}
-        {activeSrc && isNativeSource && <video
+        {probeComplete && !playbackError && activeSrc && isNativeSource && <video
           ref={videoRef}
           key={`${activeSrc}-${playbackAttempt}`}
           src={activeSrc}
@@ -735,14 +811,18 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
             onComplete?.();
           }}
           onPlay={() => {
+            playbackStartedRef.current = true;
+            if (failoverWaitRef.current) {
+              window.clearTimeout(failoverWaitRef.current);
+              failoverWaitRef.current = null;
+            }
             setIsPlaying(true);
             setMediaReady(true);
-            setStatusBannerVisible(false);
             void requestAppFullscreen(videoRef.current || playerRootRef.current);
           }}
           onPause={() => setIsPlaying(false)}
           onLoadedMetadata={(event) => {
-            if (resumeAt > 0 && event.currentTarget.currentTime < 1) {
+            if (!isSampleSource && resumeAt > 0 && event.currentTarget.currentTime < 1) {
               event.currentTarget.currentTime = resumeAt;
               setCurrentTime(resumeAt);
             }
@@ -752,30 +832,31 @@ export function VideoPlayer({ src, sources, title, tmdbId, poster, preferredServ
             const duration = event.currentTarget.duration;
             setCurrentTime(current);
 
-            if (duration > 0 && current / duration >= 0.92 && !completionHandledRef.current) {
+            if (!isSampleSource && duration > 0 && current / duration >= 0.92 && !completionHandledRef.current) {
               completionHandledRef.current = true;
               onComplete?.();
             }
-            if (current - progressSyncRef.current >= 5) {
+            if (!isSampleSource && current - progressSyncRef.current >= 5) {
               progressSyncRef.current = current;
               onProgress?.(current, event.currentTarget.duration);
+              saveResumeTime(current, duration || 0);
               if (accountId && cleanId) {
                 void (async () => {
                   try {
                     const result = await upsertPlaybackProgress({ user_id: accountId, profile_id: activeProfileId, movie_id: Number(cleanId), progress: current, duration: duration || 0, updated_at: new Date().toISOString() });
-                    if (!result.ok) saveResumeTime(current);
+                    if (!result.ok) saveResumeTime(current, duration || 0);
                   } catch {
-                    saveResumeTime(current);
+                    saveResumeTime(current, duration || 0);
                   }
                 })();
               }
             }
           }}
         />}
-        {activeSrc && !isNativeSource && <iframe
+        {probeComplete && !playbackError && activeSrc && !isNativeSource && <iframe
           key={`${currentServerIndex}-${playbackAttempt}`}
           src={activeSrc}
-          className="relative z-30 block h-screen w-screen border-0 bg-transparent opacity-100"
+          className={`relative z-30 block h-screen w-screen border-0 bg-transparent transition-opacity duration-300 ${mediaReady ? "opacity-100" : "opacity-0"}`}
           style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}
           referrerPolicy="no-referrer"
           title={title}

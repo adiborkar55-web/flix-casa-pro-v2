@@ -1,9 +1,9 @@
-import type { StreamMediaType, StreamSource } from "@/lib/stream";
+import type { StreamAudioTrackMetadata, StreamMediaType, StreamSource } from "@/lib/stream";
 
 export type ExternalStreamPayload =
   | string
   | StreamSource
-  | { url?: string; label?: string; quality?: number; hasHindiAudio?: boolean }
+  | { url?: string; label?: string; quality?: number; hasHindiAudio?: boolean; languages?: string[]; verifiedLanguages?: string[]; audioTracks?: StreamAudioTrackMetadata[]; priority?: number }
   | { sources?: ExternalStreamPayload[] };
 
 export interface StreamProviderContext {

@@ -74,7 +74,7 @@ export default function SettingsPage() {
     window.localStorage.setItem("flixcasa:hardware-safe-mode", String(next));
   };
 
-  const toggleSetting = (key: "autoPlayNext" | "autoSelectServer") => {
+  const toggleSetting = (key: "autoPlayNext" | "autoSelectServer" | "customUiEnabled") => {
     void handleChange(key, !settings[key]);
   };
 
@@ -240,6 +240,13 @@ export default function SettingsPage() {
               <option value="720p">720p</option>
               <option value="480p">480p</option>
             </select>
+          </section>
+
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
+            <button type="button" onClick={() => toggleSetting("customUiEnabled")} className="flex w-full items-center justify-between gap-4 text-left focus:outline-none focus:ring-2 focus:ring-yellow-400">
+              <span><strong className="block text-sm">Custom UI / Player Options</strong><small className="text-xs text-zinc-400">Enable FlixCasa custom player controls and customization</small></span>
+              <span className={`relative h-6 w-11 shrink-0 rounded-full ${settings.customUiEnabled ? "bg-yellow-400" : "bg-zinc-700"}`} aria-hidden="true"><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-transform ${settings.customUiEnabled ? "translate-x-6" : "translate-x-1"}`} /></span>
+            </button>
           </section>
 
           <button

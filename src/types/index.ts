@@ -58,6 +58,7 @@ export interface UserSettings {
   qualityPreference: "1080p" | "720p" | "480p" | "auto";
   autoPlayNext: boolean;
   autoSelectServer: boolean;
+  customUiEnabled: boolean;
 }
 
 export interface StreamSource {

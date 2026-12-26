@@ -2,6 +2,7 @@ import {
   inspectDirectMediaSource,
   isSafeStreamUrl,
   normalizeStreamUrl,
+  type StreamAudioTrackMetadata,
   type StreamSource,
 } from "@/lib/stream";
 
@@ -13,6 +14,10 @@ export type DirectMediaPayload =
       label?: string;
       quality?: number;
       hasHindiAudio?: boolean;
+      languages?: string[];
+      verifiedLanguages?: string[];
+      audioTracks?: StreamAudioTrackMetadata[];
+      priority?: number;
     };
 
 export interface MediaAdapterContext {
@@ -45,6 +50,10 @@ export const directMediaAdapter: MediaAdapter = {
       label: typeof payload === "string" ? "Direct media" : payload.label || "Direct media",
       quality: typeof payload === "string" ? undefined : payload.quality,
       hasHindiAudio: typeof payload === "string" ? undefined : payload.hasHindiAudio,
+      languages: typeof payload === "string" ? undefined : payload.languages,
+      verifiedLanguages: typeof payload === "string" ? undefined : payload.verifiedLanguages,
+      audioTracks: typeof payload === "string" ? undefined : payload.audioTracks,
+      priority: typeof payload === "string" ? undefined : payload.priority,
       verified: false,
     };
   },

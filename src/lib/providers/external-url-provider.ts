@@ -1,4 +1,4 @@
-import { normalizeStreamUrl, type StreamSource } from "@/lib/stream";
+import { normalizeStreamUrl, type StreamAudioTrackMetadata, type StreamSource } from "@/lib/stream";
 import type { ExternalStreamPayload, StreamProvider, StreamProviderContext } from "./types";
 
 type UrlPayload = {
@@ -6,6 +6,10 @@ type UrlPayload = {
   label?: string;
   quality?: number;
   hasHindiAudio?: boolean;
+  languages?: string[];
+  verifiedLanguages?: string[];
+  audioTracks?: StreamAudioTrackMetadata[];
+  priority?: number;
 };
 
 function isUrlPayload(payload: ExternalStreamPayload): payload is string | UrlPayload {
@@ -25,6 +29,10 @@ function toSource(payload: ExternalStreamPayload, fallbackLabel: string): Stream
     label: payload.label || fallbackLabel,
     quality: payload.quality,
     hasHindiAudio: payload.hasHindiAudio,
+    languages: payload.languages,
+    verifiedLanguages: payload.verifiedLanguages,
+    audioTracks: payload.audioTracks,
+    priority: payload.priority,
     tier: "embed",
   } : null;
 }

@@ -16,10 +16,12 @@ interface LibraryState {
   removeFromMyList: (accountId: string, id: number) => Promise<void>;
   isInMyList: (id: number) => boolean;
   saveProgress: (accountId: string, progress: WatchProgress) => Promise<void>;
-  removeProgress: (accountId: string, movieId: number) => Promise<void>;
+  removeProgress: (accountId: string, movieId: number, mediaType?: "movie" | "tv") => Promise<void>;
   clearWatchHistory: (accountId: string) => Promise<void>;
   addSearch: (accountId: string, query: string) => Promise<void>;
 }
+
+let hydrationGeneration = 0;
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   myList: [],
@@ -27,9 +29,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   searchHistory: [],
   isLoading: true,
 
-  reset: () => set({ myList: [], watchHistory: [], searchHistory: [], isLoading: true }),
+  reset: () => {
+    hydrationGeneration += 1;
+    set({ myList: [], watchHistory: [], searchHistory: [], isLoading: true });
+  },
 
   hydrate: async (accountId) => {
+    const generation = ++hydrationGeneration;
     set({ myList: [], watchHistory: [], searchHistory: [], isLoading: true });
     const [myList, watchHistory, searchHistory, synced] = await Promise.all([
       getEncryptedItem<MovieItem[]>("myList", accountId),
@@ -37,6 +43,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       getEncryptedItem<string[]>("searchHistory", accountId),
       getSyncedCollections(accountId),
     ]);
+    if (generation !== hydrationGeneration) return;
     set({
       myList: (synced.myList as MovieItem[] | undefined) || myList || [],
       watchHistory: (synced.watchHistory as WatchProgress[] | undefined) || watchHistory || [],
@@ -46,7 +53,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   addToMyList: async (accountId, item) => {
-    if (get().myList.some((m) => m.id === item.id)) return;
+    if (get().myList.some((m) => m.id === item.id && m.mediaType === item.mediaType)) return;
     const myList = [...get().myList, item];
     await setEncryptedItem("myList", myList, accountId);
     void syncCollection(accountId, "myList", myList);
@@ -56,13 +63,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   removeFromMyList: async (accountId, id) => {
     const myList = get().myList.filter((m) => m.id !== id);
     await setEncryptedItem("myList", myList, accountId);
+    void syncCollection(accountId, "myList", myList);
     set({ myList });
   },
 
   isInMyList: (id) => get().myList.some((m) => m.id === id),
 
   saveProgress: async (accountId, progress) => {
-    const history = get().watchHistory.filter((h) => h.movieId !== progress.movieId);
+    const history = get().watchHistory.filter((h) => h.movieId !== progress.movieId || h.mediaType !== progress.mediaType);
     history.unshift(progress);
     const trimmed = history.slice(0, 100);
     await setEncryptedItem("watchHistory", trimmed, accountId);
@@ -70,8 +78,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ watchHistory: trimmed });
   },
 
-  removeProgress: async (accountId, movieId) => {
-    const history = get().watchHistory.filter((item) => item.movieId !== movieId);
+  removeProgress: async (accountId, movieId, mediaType) => {
+    const history = get().watchHistory.filter((item) => item.movieId !== movieId || (mediaType && item.mediaType !== mediaType));
     await setEncryptedItem("watchHistory", history, accountId);
     void syncCollection(accountId, "watchHistory", history);
     set({ watchHistory: history });
@@ -79,6 +87,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   clearWatchHistory: async (accountId) => {
     await setEncryptedItem("watchHistory", [], accountId);
+    void syncCollection(accountId, "watchHistory", []);
     set({ watchHistory: [] });
   },
 

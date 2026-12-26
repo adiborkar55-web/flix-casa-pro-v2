@@ -3,47 +3,44 @@ import { supabase } from "@/lib/supabase";
 
 export type SyncCollection = "myList" | "watchHistory" | "profiles" | "presence" | "apkSources" | "settings";
 
+const SYNC_TIMEOUT_MS = 5000;
+
+async function syncRequest(accountId: string, path: string, init: RequestInit = {}) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
+  try {
+    const headers = new Headers(init.headers);
+    if (supabase) {
+      const { data } = await supabase.auth.getSession();
+      const session = data.session;
+      if (session && session.user.id !== accountId) throw new Error("SYNC_ACCOUNT_MISMATCH");
+      if (session?.access_token) headers.set("Authorization", `Bearer ${session.access_token}`);
+    }
+    return await fetch(cloudApi(path), { ...init, headers, credentials: "include", cache: "no-store", signal: controller.signal });
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 export async function syncCollection(accountId: string, collection: SyncCollection, value: unknown): Promise<void> {
   try {
-    if (supabase) {
-      await Promise.race([
-        supabase.from("flixcasa_sync").upsert({ account_id: accountId, collection, data: value, updated_at: new Date().toISOString() }, { onConflict: "account_id,collection" }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("SUPABASE_SYNC_TIMEOUT")), 5000)),
-      ]);
-    }
-  } catch {
-    // Continue with the existing API/local fallback.
-  }
-  try {
-    await fetch(cloudApi("/api/sync"), {
+    const response = await syncRequest(accountId, "/api/sync", {
       method: "POST",
-      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ accountId, collection, value }),
     });
+    if (!response.ok) console.warn("sync.write_rejected", { collection, status: response.status });
   } catch {
-    // Local encrypted persistence remains the source of truth when cloud sync is unavailable.
+    console.warn("sync.write_unavailable", { collection });
   }
 }
 
 export async function getSyncedCollections(accountId: string): Promise<Partial<Record<SyncCollection, unknown>>> {
   try {
-    if (supabase) {
-      const result = await Promise.race([
-        supabase.from("flixcasa_sync").select("collection,data").eq("account_id", accountId),
-        new Promise<{ data: null; error: Error }>((_, reject) => setTimeout(() => reject(new Error("SUPABASE_SYNC_TIMEOUT")), 5000)),
-      ]);
-      if (!result.error && Array.isArray(result.data) && result.data.length) {
-        return Object.fromEntries(result.data.map((row) => [row.collection, row.data])) as Partial<Record<SyncCollection, unknown>>;
-      }
-    }
-  } catch {
-    // Fall back to the existing API/local persistence path.
-  }
-  try {
-    const response = await fetch(cloudApi(`/api/sync?accountId=${encodeURIComponent(accountId)}`), { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(5000) });
+    const response = await syncRequest(accountId, `/api/sync?accountId=${encodeURIComponent(accountId)}`);
     if (!response.ok) return {};
-    const payload = await response.json().catch(() => null) as { data?: Partial<Record<SyncCollection, unknown>> } | null;
+    const payload = await response.json().catch(() => null) as { accountId?: string; data?: Partial<Record<SyncCollection, unknown>> } | null;
+    if (payload?.accountId !== accountId) return {};
     return payload?.data && typeof payload.data === "object" ? payload.data : {};
   } catch {
     return {};
@@ -52,9 +49,12 @@ export async function getSyncedCollections(accountId: string): Promise<Partial<R
 
 export async function updatePresence(accountId: string, online: boolean): Promise<void> {
   try {
-    if (supabase) await supabase.from("profiles").upsert({ id: accountId, is_online: online, last_seen: new Date().toISOString() }, { onConflict: "id" });
+    await syncRequest(accountId, "/api/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId, collection: "presence", value: { isOnline: online, lastSeen: new Date().toISOString() } }),
+    });
   } catch {
-    // Continue with the API presence fallback.
+    // Presence is best effort; a timeout must not affect login or playback.
   }
-  await fetch(cloudApi("/api/sync"), { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId, collection: "presence", value: { isOnline: online, lastSeen: new Date().toISOString() } }) }).catch(() => undefined);
 }

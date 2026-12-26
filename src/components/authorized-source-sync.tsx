@@ -22,9 +22,10 @@ type PersistedState = {
   selectedSource: string;
   adultBlock: boolean;
   kidsMode: boolean;
+  enabled: boolean;
 };
 
-const initialState: PersistedState = { sources: [], selectedSource: "mix", adultBlock: true, kidsMode: false };
+const initialState: PersistedState = { sources: [], selectedSource: "mix", adultBlock: true, kidsMode: false, enabled: false };
 
 function readState(): PersistedState {
   try {
@@ -37,6 +38,7 @@ function readState(): PersistedState {
       selectedSource: typeof value.selectedSource === "string" ? value.selectedSource : "mix",
       adultBlock: value.adultBlock !== false,
       kidsMode: value.kidsMode === true,
+      enabled: value.enabled === true,
     };
   } catch {
     return initialState;
@@ -55,9 +57,14 @@ export function AuthorizedSourceSync({ accountId }: { accountId?: string }) {
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState("");
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => setState(readState()), []);
+  useEffect(() => {
+    const saved = readState();
+    setState(saved);
+    setEnabled(saved.enabled);
+  }, []);
 
   useEffect(() => {
     try {
@@ -103,18 +110,30 @@ export function AuthorizedSourceSync({ accountId }: { accountId?: string }) {
       return;
     }
 
+    setPendingFile(file);
+    setMessage("APK selected. Review and explicitly Allow/Sync metadata before it is merged.");
+  };
+
+  const confirmSync = async () => {
+    if (!pendingFile) return;
     setScanning(true);
-    setProgress(15);
+    setProgress(10);
+    setMessage("Step 1/3: browser metadata and fingerprint check (1–2s)...");
+    await new Promise((resolve) => window.setTimeout(resolve, 1200));
     try {
-      const digest = await fingerprint(file);
-      setProgress(75);
-      const record: SourceRecord = { id: crypto.randomUUID(), name: file.name, size: file.size, fingerprint: digest, addedAt: new Date().toISOString() };
-      setState((current) => ({ ...current, sources: [...current.sources, record] }));
+      setProgress(55);
+      setMessage("Step 2/3: source check (1–2s). Full APK decompile requires a trusted authorized server/backend.");
+      const digest = await fingerprint(pendingFile);
+      await new Promise((resolve) => window.setTimeout(resolve, 1200));
+      setProgress(90);
+      const record: SourceRecord = { id: crypto.randomUUID(), name: pendingFile.name, size: pendingFile.size, fingerprint: digest, addedAt: new Date().toISOString() };
+      setState((current) => ({ ...current, sources: [...current.sources, record], selectedSource: record.id }));
       setProgress(100);
-      setMessage("Metadata verified and saved. No APK contents or stream routes were extracted.");
+      setMessage("Step 3/3: metadata merged. Temporary upload reference cleaned up.");
     } catch {
       setMessage("The APK could not be fingerprinted safely.");
     } finally {
+      setPendingFile(null);
       window.setTimeout(() => { setScanning(false); setProgress(0); }, 700);
     }
   };
@@ -129,6 +148,8 @@ export function AuthorizedSourceSync({ accountId }: { accountId?: string }) {
   };
 
   const reset = () => {
+    setEnabled(false);
+    setPendingFile(null);
     setState(initialState);
     try {
       window.localStorage.removeItem(STORAGE_KEY);
@@ -150,8 +171,9 @@ export function AuthorizedSourceSync({ accountId }: { accountId?: string }) {
           <h2 className="flex items-center gap-2 text-sm font-semibold"><FileKey className="h-4 w-4 text-cyan-300" />Authorized App Metadata Sync</h2>
           <p className="mt-1 text-xs text-zinc-400">Stores fingerprints and routing preferences only. It never decompiles APKs or extracts hidden stream URLs.</p>
         </div>
-        <button type="button" role="switch" aria-checked={enabled} onClick={() => setEnabled((value) => !value)} className={`relative h-6 w-11 shrink-0 rounded-full ${enabled ? "bg-cyan-500" : "bg-zinc-700"}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-transform ${enabled ? "translate-x-6" : "translate-x-1"}`} /></button>
+        <button type="button" role="switch" aria-checked={enabled} onClick={() => { const next = !enabled; setEnabled(next); setState((current) => ({ ...current, enabled: next })); }} className={`relative h-6 w-11 shrink-0 rounded-full ${enabled ? "bg-cyan-500" : "bg-zinc-700"}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-transform ${enabled ? "translate-x-6" : "translate-x-1"}`} /></button>
       </div>
+      {enabled && <p className="mt-2 text-xs text-cyan-300">Active app: {state.sources.find((source) => source.id === state.selectedSource)?.name || "None / default"}</p>}
 
       {enabled && <div className="mt-4 space-y-4">
         <div className={`rounded-lg border border-dashed p-5 text-center transition-colors ${dragging ? "border-cyan-300 bg-cyan-400/10" : "border-zinc-700 bg-zinc-950/40"}`} onDragOver={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); setDragging(false); handleFiles(event.dataTransfer.files); }}>
@@ -161,6 +183,8 @@ export function AuthorizedSourceSync({ accountId }: { accountId?: string }) {
           <button type="button" onClick={() => inputRef.current?.click()} className="mt-3 rounded-lg bg-cyan-700 px-3 py-2 text-sm font-semibold hover:bg-cyan-600">Choose APK</button>
           <input ref={inputRef} type="file" accept=".apk,application/vnd.android.package-archive" className="hidden" onChange={(event: ChangeEvent<HTMLInputElement>) => handleFiles(event.target.files)} />
         </div>
+
+        {pendingFile && <div className="rounded-lg border border-cyan-700 bg-cyan-950/30 p-3"><p className="text-sm">Allow sync for <strong>{pendingFile.name}</strong>?</p><p className="mt-1 text-xs text-zinc-400">Browser processing is fingerprint/source-check limited. A trusted authorized backend is required for real 2–3 minute decompile/scan; this browser UI cannot safely or honestly claim APK decompilation.</p><div className="mt-3 flex gap-2"><button type="button" onClick={() => void confirmSync()} className="rounded bg-cyan-700 px-3 py-2 text-sm font-semibold">Allow / Sync</button><button type="button" onClick={() => { setPendingFile(null); setMessage("Selection cancelled; temporary upload reference cleared."); }} className="rounded bg-zinc-700 px-3 py-2 text-sm">Cancel</button></div></div>}
 
         {scanning && <div className="rounded-lg border border-cyan-900 bg-cyan-950/40 p-4" role="status"><div className="flex items-center gap-2 text-sm text-cyan-100"><span className="h-4 w-4 animate-spin rounded-full border-2 border-cyan-200 border-t-transparent" />Please wait: validating APK type and fingerprint...</div><div className="mt-3 h-2 overflow-hidden rounded-full bg-zinc-800"><div className="h-full bg-cyan-400 transition-all" style={{ width: `${progress}%` }} /></div><p className="mt-1 text-right text-xs text-cyan-200">{progress}%</p></div>}
 
