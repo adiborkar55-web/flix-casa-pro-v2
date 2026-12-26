@@ -59,6 +59,14 @@ export interface UserSettings {
   autoPlayNext: boolean;
   autoSelectServer: boolean;
   customUiEnabled: boolean;
+  customUi: {
+    layoutMode: "auto" | "mobile" | "desktop" | "tv";
+    glassTheme: "off" | "subtle" | "strong";
+    accentColor: "yellow" | "cyan" | "red";
+    blurIntensity: number;
+    cardLayout: "grid" | "rows";
+    backgroundStyle: "poster" | "solid";
+  };
 }
 
 export interface StreamSource {

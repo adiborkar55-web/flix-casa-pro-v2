@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 
-const MINIMUM_DISPLAY_MS = 1700;
-const CATALOG_FAILSAFE_MS = 10000;
+const MINIMUM_DISPLAY_MS = 350;
+const CATALOG_FAILSAFE_MS = 1200;
 
 export function FlixSplash({ appReady }: { appReady: boolean }) {
   const pathname = usePathname();
@@ -37,7 +37,7 @@ export function FlixSplash({ appReady }: { appReady: boolean }) {
     if (!appReady || !catalogReady || !minimumTimeElapsed) return;
 
     setLeaving(true);
-    const timer = window.setTimeout(() => setVisible(false), 650);
+    const timer = window.setTimeout(() => setVisible(false), 150);
     return () => window.clearTimeout(timer);
   }, [appReady, catalogReady, minimumTimeElapsed]);
 

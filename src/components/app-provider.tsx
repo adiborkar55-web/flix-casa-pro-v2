@@ -30,6 +30,7 @@ export function AppProvider({ children }: AppProviderProps) {
   const resetLibrary = useLibraryStore((s) => s.reset);
   const resetProfiles = useProfileStore((s) => s.reset);
   const hydrateSettings = useSettingsStore((s) => s.hydrate);
+  const resetSettings = useSettingsStore((s) => s.reset);
 
   const initialize = useCallback(async () => {
     setAuthLoading(true);
@@ -62,15 +63,17 @@ export function AppProvider({ children }: AppProviderProps) {
       setActiveProfile(null);
       resetLibrary();
       resetProfiles();
+      resetSettings();
       return;
     }
 
+    resetSettings();
     void Promise.all([
       hydrateProfiles(account.id),
       hydrateLibrary(account.id),
       hydrateSettings(account.id),
     ]);
-  }, [account, hydrateProfiles, hydrateLibrary, hydrateSettings, resetLibrary, resetProfiles, setActiveProfile]);
+  }, [account, hydrateProfiles, hydrateLibrary, hydrateSettings, resetLibrary, resetProfiles, resetSettings, setActiveProfile]);
 
   useEffect(() => {
     if (!account) return;

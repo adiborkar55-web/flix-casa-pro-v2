@@ -81,13 +81,18 @@ function WatchContent() {
       setSources([]);
       setPrefetchedUrl(null);
       try {
-        const tmdbRes = await fetch(cloudApi(`/api/tmdb?id=${encodeURIComponent(routeId)}&type=${encodeURIComponent(mediaType)}`));
+        let lookupUrl = `/api/tmdb?id=${encodeURIComponent(routeId)}&type=${encodeURIComponent(mediaType)}`;
+        if (!/^\d+$/.test(routeId.trim()) && title !== "Movie") {
+          lookupUrl = `/api/tmdb?q=${encodeURIComponent(title)}&type=${encodeURIComponent(mediaType)}`;
+        }
+        const tmdbRes = await fetch(cloudApi(lookupUrl));
         const tmdbData = await tmdbRes.json();
-        const match = tmdbData.result;
+        const match = tmdbData.result || (!/^\d+$/.test(routeId.trim()) ? (Array.isArray(tmdbData.results) ? tmdbData.results[0] : null) : null);
         if (!isActive) return;
         if (match?.posterPath) setPoster(match.posterPath);
-        const resolvedTmdbId = match?.id || routeId;
+        const resolvedTmdbId = match?.id || (/^\d+$/.test(routeId.trim()) ? routeId : 0);
         const resolvedTitle = [match?.title, match?.originalTitle, match?.original_title, match?.name].find((value): value is string => typeof value === "string" && /^[\x00-\x7F]+$/.test(value.trim()) && value.trim().length > 0)?.trim() || title || `Movie ${resolvedTmdbId}`;
+        if (!resolvedTmdbId) throw new Error("Title lookup did not resolve to a playable ID.");
         setEnglishTitle(resolvedTitle); setTmdbId(resolvedTmdbId);
         setReleaseYear(typeof match?.releaseDate === "string" ? match.releaseDate.slice(0, 4) : undefined);
         setImdbId(typeof match?.imdbId === "string" ? match.imdbId : typeof match?.imdb_id === "string" ? match.imdb_id : imdbIdFromRoute);

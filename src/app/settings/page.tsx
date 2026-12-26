@@ -247,6 +247,28 @@ export default function SettingsPage() {
               <span><strong className="block text-sm">Custom UI / Player Options</strong><small className="text-xs text-zinc-400">Enable FlixCasa custom player controls and customization</small></span>
               <span className={`relative h-6 w-11 shrink-0 rounded-full ${settings.customUiEnabled ? "bg-yellow-400" : "bg-zinc-700"}`} aria-hidden="true"><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-transform ${settings.customUiEnabled ? "translate-x-6" : "translate-x-1"}`} /></span>
             </button>
+            {settings.customUiEnabled && (
+              <div className="mt-4 grid gap-3 border-t border-zinc-800 pt-4">
+                <label className="grid gap-1 text-xs text-zinc-400">Device/UI layout
+                  <select value={settings.customUi.layoutMode} onChange={(event) => void handleChange("customUi", { ...settings.customUi, layoutMode: event.target.value as typeof settings.customUi.layoutMode })} className="rounded bg-zinc-800 px-3 py-2 text-sm text-white"><option value="auto">Auto</option><option value="mobile">Mobile</option><option value="desktop">Desktop</option><option value="tv">TV</option></select>
+                </label>
+                <label className="grid gap-1 text-xs text-zinc-400">Glass theme
+                  <select value={settings.customUi.glassTheme} onChange={(event) => void handleChange("customUi", { ...settings.customUi, glassTheme: event.target.value as typeof settings.customUi.glassTheme })} className="rounded bg-zinc-800 px-3 py-2 text-sm text-white"><option value="off">Off</option><option value="subtle">Subtle</option><option value="strong">Strong</option></select>
+                </label>
+                <label className="grid gap-1 text-xs text-zinc-400">Accent color
+                  <select value={settings.customUi.accentColor} onChange={(event) => void handleChange("customUi", { ...settings.customUi, accentColor: event.target.value as typeof settings.customUi.accentColor })} className="rounded bg-zinc-800 px-3 py-2 text-sm text-white"><option value="yellow">Yellow</option><option value="cyan">Cyan</option><option value="red">Red</option></select>
+                </label>
+                <label className="grid gap-1 text-xs text-zinc-400">Blur intensity ({settings.customUi.blurIntensity})
+                  <input type="range" min="0" max="24" value={settings.customUi.blurIntensity} onChange={(event) => void handleChange("customUi", { ...settings.customUi, blurIntensity: Number(event.target.value) })} />
+                </label>
+                <label className="grid gap-1 text-xs text-zinc-400">Card layout
+                  <select value={settings.customUi.cardLayout} onChange={(event) => void handleChange("customUi", { ...settings.customUi, cardLayout: event.target.value as typeof settings.customUi.cardLayout })} className="rounded bg-zinc-800 px-3 py-2 text-sm text-white"><option value="grid">Grid</option><option value="rows">Rows</option></select>
+                </label>
+                <label className="grid gap-1 text-xs text-zinc-400">Background style
+                  <select value={settings.customUi.backgroundStyle} onChange={(event) => void handleChange("customUi", { ...settings.customUi, backgroundStyle: event.target.value as typeof settings.customUi.backgroundStyle })} className="rounded bg-zinc-800 px-3 py-2 text-sm text-white"><option value="poster">Poster</option><option value="solid">Solid</option></select>
+                </label>
+              </div>
+            )}
           </section>
 
           <button

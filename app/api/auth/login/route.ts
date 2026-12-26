@@ -34,7 +34,14 @@ export async function POST(request: NextRequest) {
 
 	const supabase = createSupabaseAuthClient();
 	if (!supabase) {
-		return errorResponse("Cross-device authentication is not configured on this server.", 503, "AUTH_BACKEND_UNCONFIGURED");
+		const missing = [
+			!process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ? "NEXT_PUBLIC_SUPABASE_URL" : "",
+			!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ? "NEXT_PUBLIC_SUPABASE_ANON_KEY" : "",
+		].filter(Boolean).join(", ");
+		return errorResponse(`Cross-device authentication is not configured: missing ${missing || "Supabase server configuration"}.`, 503, "AUTH_BACKEND_UNCONFIGURED");
+	}
+	if (!process.env.JWT_SECRET?.trim()) {
+		return errorResponse("Server session configuration is incomplete: JWT_SECRET is required.", 503, "SESSION_BACKEND_UNCONFIGURED");
 	}
 
 	try {
@@ -64,7 +71,7 @@ export async function POST(request: NextRequest) {
 			picture: typeof user.user_metadata?.picture === "string" ? user.user_metadata.picture : picture,
 			isRootAdmin: (user.email || email).toLowerCase() === ROOT_ADMIN_EMAIL,
 		};
-		const token = await createSessionToken({ ...account, accountId: account.id });
+		const token = await createSessionToken({ ...account, accountId: account.id }, "3650d");
 		const response = NextResponse.json({
 			success: true,
 			account,
@@ -78,7 +85,7 @@ export async function POST(request: NextRequest) {
 			httpOnly: true,
 			secure: process.env.NODE_ENV === "production",
 			sameSite: "strict",
-			maxAge: 7 * 24 * 60 * 60,
+			maxAge: LEGACY_SESSION_MAX_AGE,
 			path: "/",
 		});
 		response.cookies.set("FLIXCASA_USER_SESSION", token, {

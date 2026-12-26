@@ -536,6 +536,10 @@ export function VideoPlayer({ src, sources, title, tmdbId, mediaType = "movie", 
   }, []);
 
   const handleIframeLoad = () => {
+    if (failoverWaitRef.current) {
+      window.clearTimeout(failoverWaitRef.current);
+      failoverWaitRef.current = null;
+    }
     iframeLoadedRef.current = true;
     sourceLockedRef.current = true;
     setMediaReady(true);
@@ -544,44 +548,44 @@ export function VideoPlayer({ src, sources, title, tmdbId, mediaType = "movie", 
   };
 
   const handleSourceFailure = useCallback(() => {
-    if (playbackStartedRef.current && !isSampleSource) {
-      setStatusText("Playback interrupted; checking for a confirmed failure...");
-      setLanguageNotice("Waiting for playback to recover before considering another source.");
-      if (failoverWaitRef.current) window.clearTimeout(failoverWaitRef.current);
-      failoverWaitRef.current = window.setTimeout(() => {
-        const failedUrl = servers[currentServerIndex]?.url;
-        const remaining = servers.filter((server) => server.url !== failedUrl && server.url !== SAMPLE_STREAM_SOURCE.url);
-        void probeStreamSources(remaining, 1800).then((results) => {
-          const winner = results.find((result) => result.status !== "unavailable")?.source;
-          if (winner) {
-            const index = servers.findIndex((server) => server.url === winner.url);
-            if (index >= 0) setCurrentServerIndex(index);
-            setAutoSelectedServerUrl(winner.url);
-            setResumeAt(currentTimeRef.current);
-            setStatusText(`Resuming on ${winner.label}.`);
-            setLanguageNotice(null);
-            setPlaybackError(false);
-            setProbeComplete(true);
-            return;
-          }
-          if (!fallbackAttemptedRef.current) {
-            fallbackAttemptedRef.current = true;
-            const sampleIndex = servers.findIndex((server) => server.url === SAMPLE_STREAM_SOURCE.url);
-            if (sampleIndex >= 0) setCurrentServerIndex(sampleIndex);
-            setAutoSelectedServerUrl(SAMPLE_STREAM_SOURCE.url);
-            setProbeComplete(true);
-            setStatusText("Using safe fallback source.");
-            setLanguageNotice("Please wait 2 seconds then playback will resume from the saved timestamp.");
-          } else {
-            setStatusText("Playback source unavailable.");
-            setPlaybackError(true);
-          }
-        });
-      }, 8000);
+    if (isSampleSource) {
+      setStatusText("Safe fallback source unavailable.");
+      setPlaybackError(true);
       return;
     }
-    setStatusText("Playback source unavailable. Retry to reconnect.");
-    setPlaybackError(true);
+    setStatusText("Playback interrupted; checking for a confirmed failure...");
+    setLanguageNotice("Waiting for playback to recover before considering another source.");
+    if (failoverWaitRef.current) window.clearTimeout(failoverWaitRef.current);
+    failoverWaitRef.current = window.setTimeout(() => {
+      const failedUrl = servers[currentServerIndex]?.url;
+      const remaining = servers.filter((server) => server.url !== failedUrl && server.url !== SAMPLE_STREAM_SOURCE.url);
+      void probeStreamSources(remaining, 1800).then((results) => {
+        const winner = results.find((result) => result.status !== "unavailable")?.source;
+        if (winner) {
+          const index = servers.findIndex((server) => server.url === winner.url);
+          if (index >= 0) setCurrentServerIndex(index);
+          setAutoSelectedServerUrl(winner.url);
+          setResumeAt(currentTimeRef.current);
+          setStatusText(`Resuming on ${winner.label}.`);
+          setLanguageNotice(null);
+          setPlaybackError(false);
+          setProbeComplete(true);
+          return;
+        }
+        if (!fallbackAttemptedRef.current) {
+          fallbackAttemptedRef.current = true;
+          const sampleIndex = servers.findIndex((server) => server.url === SAMPLE_STREAM_SOURCE.url);
+          if (sampleIndex >= 0) setCurrentServerIndex(sampleIndex);
+          setAutoSelectedServerUrl(SAMPLE_STREAM_SOURCE.url);
+          setProbeComplete(true);
+          setStatusText("Using safe fallback source.");
+          setLanguageNotice("Playing a safe fallback; the title mirror may not match.");
+        } else {
+          setStatusText("Playback source unavailable.");
+          setPlaybackError(true);
+        }
+      });
+    }, 8000);
   }, [currentServerIndex, isSampleSource, servers]);
 
   const handleRefresh = useCallback(async () => {
@@ -641,6 +645,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, mediaType = "movie", 
   };
 
   const handleTap = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (isNativeSource) return;
     if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
     tapTimerRef.current = window.setTimeout(() => {
       const bounds = event.currentTarget.getBoundingClientRect();
@@ -678,12 +683,33 @@ export function VideoPlayer({ src, sources, title, tmdbId, mediaType = "movie", 
     }
   };
 
+  const unlockAndRestorePortrait = useCallback(() => {
+    if (deviceType !== "mobile") return;
+    const orientation = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+      unlock?: () => void;
+    };
+    try {
+      if (typeof orientation.unlock === "function") orientation.unlock();
+      if (typeof orientation.lock === "function") void orientation.lock("portrait").catch(() => undefined);
+    } catch {
+      // Orientation policy is controlled by the browser/OS and may be unsupported.
+    }
+  }, [deviceType]);
+
+  const handleClose = useCallback(() => {
+    unlockAndRestorePortrait();
+    onClose?.();
+  }, [onClose, unlockAndRestorePortrait]);
+
+  useEffect(() => () => unlockAndRestorePortrait(), [unlockAndRestorePortrait]);
+
   const handlePlayerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const focusable = Array.from(playerRootRef.current?.querySelectorAll<HTMLElement>("button, select, [tabindex]:not([tabindex='-1'])") || []);
     const activeIndex = focusable.indexOf(document.activeElement as HTMLElement);
     if (isRemoteBackKey(event.nativeEvent) || event.key === "Backspace") {
       event.preventDefault();
-      onClose?.();
+      handleClose();
       return;
     }
     if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
@@ -762,7 +788,7 @@ export function VideoPlayer({ src, sources, title, tmdbId, mediaType = "movie", 
   return (
     <div ref={playerRootRef} data-device={deviceType} data-media-type={mediaType} data-tmdb-id={cleanId} data-release-year={releaseYear || undefined} data-imdb-id={imdbId || undefined} className={`fixed inset-0 z-[60] flex flex-col bg-transparent ${deviceType === "tv" ? "[& button]:min-h-12 [& button]:min-w-12" : ""}`} style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }} onMouseMove={onContainerInteraction} onClick={onContainerInteraction} onKeyDown={handlePlayerKeyDown} tabIndex={-1}>
       {onClose && (
-        <button type="button" onClick={onClose} aria-label="Close player" title="Close player" className={`fixed right-3 top-3 z-[10001] flex h-11 w-11 items-center justify-center rounded-full bg-black/70 text-2xl leading-none text-white shadow-lg transition-opacity duration-200 hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}>×</button>
+        <button type="button" onClick={handleClose} aria-label="Close player" title="Close player" className={`fixed right-3 top-3 z-[10001] flex h-11 w-11 items-center justify-center rounded-full bg-black/70 text-2xl leading-none text-white shadow-lg transition-opacity duration-200 hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}>×</button>
       )}
       {languageNotice && (
         <div role="status" className="pointer-events-none fixed inset-x-0 bottom-20 z-[10000] mx-auto w-fit max-w-[min(92vw,40rem)] rounded bg-black/75 px-4 py-2 text-center text-xs text-white shadow-lg">
@@ -818,6 +844,10 @@ export function VideoPlayer({ src, sources, title, tmdbId, mediaType = "movie", 
             }
             setIsPlaying(true);
             setMediaReady(true);
+            if (deviceType === "mobile") {
+              const orientation = screen.orientation as ScreenOrientation & { lock?: (orientation: string) => Promise<void> };
+              if (orientation.lock) void orientation.lock("landscape").catch(() => undefined);
+            }
             void requestAppFullscreen(videoRef.current || playerRootRef.current);
           }}
           onPause={() => setIsPlaying(false)}

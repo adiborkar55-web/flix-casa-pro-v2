@@ -4,7 +4,12 @@ const COOKIE_NAME = "flixcasa_session";
 const EXPIRY = "7d";
 
 function getSecret(): Uint8Array {
-  const secret = process.env.JWT_SECRET || "flixcasa-jwt-secret-change-in-production-min32";
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") throw new Error("JWT_SECRET is required in production.");
+    return new TextEncoder().encode("flixcasa-development-secret-change-in-production");
+  }
+  if (secret.length < 32) throw new Error("JWT_SECRET must be at least 32 characters.");
   return new TextEncoder().encode(secret);
 }
 

@@ -127,8 +127,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       const parsed = await readSafeApiResponse<LoginResponse>(response);
       if (response.status === 403) throw new Error("This account is blocked. Contact support.");
-      if (parsed.data?.code === "AUTH_BACKEND_UNCONFIGURED") {
-        throw new Error(parsed.data.error || "Cross-device authentication is not configured.");
+      if (parsed.data?.code === "AUTH_BACKEND_UNCONFIGURED" || parsed.data?.code === "SESSION_BACKEND_UNCONFIGURED") {
+        shouldUseLocalFallback = true;
       }
       if (response.status === 404 || response.status === 405 || response.status === 501 || response.status >= 500) {
         shouldUseLocalFallback = true;
@@ -242,8 +242,9 @@ export const useSettingsStore = create<{
   updateSettings: (partial: Partial<UserSettings>) => void;
   hydrate: (accountId: string) => Promise<void>;
   persist: (accountId: string) => Promise<void>;
+  reset: () => void;
 }>((set, get) => ({
-  settings: { theme: "dark", audioPriority: "auto", qualityPreference: "auto", autoPlayNext: true, autoSelectServer: true, customUiEnabled: true },
+  settings: { theme: "dark", audioPriority: "auto", qualityPreference: "auto", autoPlayNext: true, autoSelectServer: true, customUiEnabled: false, customUi: { layoutMode: "auto", glassTheme: "subtle", accentColor: "yellow", blurIntensity: 12, cardLayout: "grid", backgroundStyle: "poster" } },
 
   updateSettings: (partial) => {
     set((s) => ({ settings: { ...s.settings, ...partial } }));
@@ -251,10 +252,14 @@ export const useSettingsStore = create<{
 
   hydrate: async (accountId) => {
     const stored = await getEncryptedItem<UserSettings>("settings", accountId);
-    if (stored) set({ settings: { ...stored, customUiEnabled: stored.customUiEnabled ?? true } });
+    if (stored) set({ settings: { ...get().settings, ...stored, customUiEnabled: stored.customUiEnabled ?? false, customUi: { ...get().settings.customUi, ...stored.customUi } } });
   },
 
   persist: async (accountId) => {
     await setEncryptedItem("settings", get().settings, accountId);
   },
+
+  reset: () => set({
+    settings: { theme: "dark", audioPriority: "auto", qualityPreference: "auto", autoPlayNext: true, autoSelectServer: true, customUiEnabled: false, customUi: { layoutMode: "auto", glassTheme: "subtle", accentColor: "yellow", blurIntensity: 12, cardLayout: "grid", backgroundStyle: "poster" } },
+  }),
 }));
