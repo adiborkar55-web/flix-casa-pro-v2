@@ -6,7 +6,7 @@ import { useProfileStore } from "@/stores/profile-store";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
-import { Settings, LogOut, Home, Film, Tv, Sparkles, Search, User, Trophy, LayoutGrid } from "lucide-react";
+import { Settings, LogOut, Home, Bookmark, Baby, Search, User } from "lucide-react";
 import { useDeviceType } from "@/hooks/use-device-type";
 
 interface AppShellProps {
@@ -17,19 +17,16 @@ interface AppShellProps {
 const dockItems = [
   { href: "/browse", label: "Home", icon: Home },
   { href: "/browse?tab=search", label: "Search", icon: Search },
-  { href: "/browse?tab=movies", label: "Movies", icon: Film },
-  { href: "/browse?tab=tv", label: "Web Series", icon: Tv },
-  { href: "/browse?tab=anime", label: "Anime", icon: Sparkles },
+  { href: "/browse?tab=library", label: "Watchlist", icon: Bookmark },
+  { href: "/browse?tab=kids", label: "Kids", icon: Baby },
   { href: "/settings", label: "Profile", icon: User },
 ];
 
 const tvItems = [
   { href: "/browse", label: "Home", icon: Home },
   { href: "/browse?tab=search", label: "Search", icon: Search },
-  { href: "/browse?tab=movies", label: "Movies", icon: Film },
-  { href: "/browse?tab=tv", label: "Web Series", icon: Tv },
-  { href: "/browse?tab=sports", label: "Sports", icon: Trophy },
-  { href: "/browse?tab=categories", label: "Categories", icon: LayoutGrid },
+  { href: "/browse?tab=library", label: "Watchlist", icon: Bookmark },
+  { href: "/browse?tab=kids", label: "Kids", icon: Baby },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -113,13 +110,6 @@ export function AppShell({ children, showNav = true }: AppShellProps) {
         </Link>
         <div className="flex items-center gap-2 sm:gap-3">
           <button onClick={() => setSearchOpen((open) => !open)} className="rounded-full border border-white/10 bg-white/[0.05] p-2.5 text-white/80 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#e50914]" aria-label="Open search"><Search className="h-4 w-4" /></button>
-          <select aria-label="Browse categories" defaultValue="" onChange={(event) => { if (event.target.value) router.push(event.target.value); }} className="hidden max-w-36 rounded-full border border-white/10 bg-white/[0.05] px-3 py-2 text-xs text-white/80 sm:block">
-            <option value="" className="bg-[#0b0c10]">Discover</option>
-            <option value="/browse?tab=movies" className="bg-[#0b0c10]">Movies</option>
-            <option value="/browse?tab=tv" className="bg-[#0b0c10]">TV Shows</option>
-            <option value="/browse?tab=anime" className="bg-[#0b0c10]">Anime</option>
-            <option value="/browse?tab=sports" className="bg-[#0b0c10]">Sports</option>
-          </select>
           <Link href="/settings" className="grid h-9 w-9 place-items-center overflow-hidden rounded-full border border-white/15 bg-gradient-to-br from-[#e50914] to-[#69060d] text-xs font-bold text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#e50914]" aria-label="Account settings">
             {activeProfile?.avatar ? <span>{activeProfile.avatar}</span> : <User className="h-4 w-4" />}
           </Link>
@@ -127,7 +117,7 @@ export function AppShell({ children, showNav = true }: AppShellProps) {
         <AnimatePresence>
           {searchOpen && <motion.form initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} onSubmit={(event) => { event.preventDefault(); router.push(`/browse?tab=search&q=${encodeURIComponent(searchText.trim())}`); setSearchOpen(false); }} className="absolute right-4 top-[4.5rem] flex w-[min(88vw,420px)] items-center gap-2 rounded-2xl border border-white/10 bg-[#101116]/95 p-2 shadow-2xl backdrop-blur-xl md:right-8">
             <Search className="ml-2 h-4 w-4 text-white/50" />
-            <input autoFocus value={searchText} onChange={(event) => setSearchText(event.target.value)} aria-label="Search titles" placeholder="Search movies, series, anime" className="min-w-0 flex-1 bg-transparent px-2 py-2 text-sm text-white outline-none placeholder:text-white/35" />
+            <input autoFocus value={searchText} onChange={(event) => setSearchText(event.target.value)} aria-label="Search movies" placeholder="Search movies" className="min-w-0 flex-1 bg-transparent px-2 py-2 text-sm text-white outline-none placeholder:text-white/35" />
             <button className="rounded-xl bg-[#e50914] px-3 py-2 text-xs font-bold">Search</button>
           </motion.form>}
         </AnimatePresence>

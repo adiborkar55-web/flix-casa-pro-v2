@@ -34,10 +34,10 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
-      - name: Build Next.js Static Export for ${{ matrix.variant }}
+      - name: Build Android Static App for ${{ matrix.variant }}
         env:
           NEXT_PUBLIC_APP_VARIANT: ${{ matrix.variant }}
-        run: npm run build
+        run: npm run build:android
 
       - name: Sync Capacitor Android
         run: npx cap sync android
@@ -55,6 +55,10 @@ jobs:
           packages: "platform-tools platforms;android-33 build-tools;33.0.2"
 
       - name: Build ${{ matrix.variant }} Debug APK
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          WATCHMODE_API_KEY: ${{ secrets.WATCHMODE_API_KEY }}
         run: |
           cd android
           chmod +x gradlew

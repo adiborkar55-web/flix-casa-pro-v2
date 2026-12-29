@@ -14,7 +14,7 @@ function fallbackForGenre(genreId: number) {
 }
 
 function getApiKey(): string | null {
-  return process.env.NEXT_PUBLIC_TMDB_API_KEY || process.env.TMDB_API_KEY || null;
+  return process.env.TMDB_API_KEY || null;
 }
 
 async function tmdbFetch<T>(path: string, params: Record<string, string> = {}): Promise<T> {
@@ -64,6 +64,7 @@ interface TmdbMovie {
   genre_ids?: number[];
   origin_country?: string[];
   original_language?: string;
+  adult?: boolean;
   media_type?: "movie" | "tv";
 }
 
@@ -82,6 +83,7 @@ function mapMovie(item: TmdbMovie, mediaType: "movie" | "tv" = "movie"): MovieIt
     originCountry: item.origin_country || [],
     originalLanguage: item.original_language,
     mediaType: item.media_type || mediaType,
+    adult: item.adult === true,
   };
 }
 
@@ -127,18 +129,17 @@ export async function getByGenre(genreId: number, region = "US", category = ""):
 }
 
 export async function searchMovies(query: string): Promise<MovieItem[]> {
-  const data = await tmdbFetch<{ results: TmdbMovie[] }>("/search/multi", { query });
-  const results = data.results
-    .filter((r) => r.media_type === "movie" || r.media_type === "tv" || !r.media_type)
-    .map((m) => mapMovie(m, m.media_type === "tv" ? "tv" : "movie"));
-  return results.length ? results : FALLBACK_CATALOG.filter((item) => item.title.toLowerCase().includes(query.toLowerCase()));
+  const data = await tmdbFetch<{ results: TmdbMovie[] }>("/search/movie", { query, include_adult: "false" });
+  const results = data.results.filter((movie) => !movie.adult).map((movie) => mapMovie(movie, "movie"));
+  return results.length ? results : FALLBACK_CATALOG.filter((item) => item.mediaType === "movie" && item.title.toLowerCase().includes(query.toLowerCase()));
 }
 
 export async function getMovieDetails(id: number, mediaType: "movie" | "tv" = "movie"): Promise<MovieItem> {
-  const data = await tmdbFetch<TmdbMovie & { genres: { id: number }[] }>(`/${mediaType}/${id}`, { language: "en-US" });
+  const data = await tmdbFetch<TmdbMovie & { genres: { id: number }[]; runtime?: number; episode_run_time?: number[] }>(`/${mediaType}/${id}`, { language: "en-US" });
   return {
     ...mapMovie(data, mediaType),
     genreIds: data.genres?.map((g) => g.id) || [],
+    runtime: data.runtime || data.episode_run_time?.[0],
   };
 }
 
@@ -154,13 +155,21 @@ export async function getUpcomingMovies(): Promise<MovieItem[]> {
 }
 
 export async function getKidsContent(): Promise<MovieItem[]> {
-  const data = await tmdbFetch<{ results: TmdbMovie[] }>("/discover/movie", {
-    certification_country: "US",
-    certification: "G",
-    with_genres: "16",
-    sort_by: "popularity.desc",
-  });
-  return data.results.map((m) => mapMovie(m));
+  try {
+    const data = await tmdbFetch<{ results: TmdbMovie[] }>("/discover/movie", {
+      certification_country: "US",
+      certification: "G",
+      with_genres: "16,10751",
+      include_adult: "false",
+      sort_by: "popularity.desc",
+    });
+    return data.results
+      .filter((movie) => !movie.adult && movie.genre_ids?.includes(16) && movie.genre_ids.includes(10751))
+      .map((movie) => ({ ...mapMovie(movie, "movie"), contentRating: "G" as const }));
+  } catch (error) {
+    console.error("TMDB kids catalog request failed:", error instanceof Error ? error.message : "Unknown error");
+    return [];
+  }
 }
 
 export const GENRE_ROWS = [
@@ -175,5 +184,3 @@ export const GENRE_ROWS = [
   { id: "horror", title: "Horror", genreId: 27 },
   { id: "romance", title: "Romance", genreId: 10749 },
 ];
-
-export const KIDS_BLOCKED_GENRES = [27, 53, 80, 10752];

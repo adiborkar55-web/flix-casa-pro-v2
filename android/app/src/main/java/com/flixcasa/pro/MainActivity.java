@@ -16,7 +16,7 @@ public class MainActivity extends BridgeActivity {
 		settings.setAllowFileAccess(true);
 		settings.setMediaPlaybackRequiresUserGesture(false);
 		settings.setUserAgentString(settings.getUserAgentString() + " FlixCasaAndroid/1.0");
-		webView.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
 		webView.setLayerType(WebView.LAYER_TYPE_HARDWARE, null);
+		webView.addJavascriptInterface(new MediaMetadataBridge(this, webView), "FlixCasaMediaApi");
 	}
 }

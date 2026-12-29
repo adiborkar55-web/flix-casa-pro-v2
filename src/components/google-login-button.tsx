@@ -5,6 +5,7 @@ import Image from "next/image";
 import { useAuthStore } from "@/stores/auth-store";
 import { useDeviceType } from "@/hooks/use-device-type";
 import { readSafeApiResponse } from "@/lib/safe-api-response";
+import { cloudApi } from "@/lib/cloud-api";
 
 export function GoogleLoginButton() {
   const login = useAuthStore((s) => s.login);
@@ -34,7 +35,7 @@ export function GoogleLoginButton() {
     try {
       if (mode === "signup") {
         try {
-          const verification = await fetch("/api/auth/verify-email", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ email }) });
+          const verification = await fetch(cloudApi("/api/auth/verify-email"), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ email }) });
           const parsed = await readSafeApiResponse<{ valid?: boolean; error?: string }>(verification);
           const routeUnavailable = [404, 405, 501].includes(verification.status) || verification.status >= 500 || !parsed.isJson;
           if (!routeUnavailable && parsed.data && (!verification.ok || parsed.data.valid === false)) {
@@ -59,7 +60,7 @@ export function GoogleLoginButton() {
     event.preventDefault();
     setLoading(true); setError("");
     try {
-      const response = await fetch("/api/auth/reset-password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "request", email }) });
+      const response = await fetch(cloudApi("/api/auth/reset-password"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "request", email }) });
       const parsed = await readSafeApiResponse<{ error?: string }>(response);
       if (!response.ok) throw new Error(parsed.data?.error || "Password reset service is unavailable.");
       setResetStep("code");
@@ -70,7 +71,7 @@ export function GoogleLoginButton() {
   const verifyReset = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); setLoading(true); setError("");
     try {
-      const response = await fetch("/api/auth/reset-password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "verify", email, code: resetCode }) });
+      const response = await fetch(cloudApi("/api/auth/reset-password"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "verify", email, code: resetCode }) });
       if (!response.ok) throw new Error("Invalid or expired verification code.");
       setResetStep("password");
     } catch (resetError) { setError(resetError instanceof Error ? resetError.message : "Invalid verification code."); }
@@ -80,7 +81,7 @@ export function GoogleLoginButton() {
   const completeReset = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); setLoading(true); setError("");
     try {
-      const response = await fetch("/api/auth/reset-password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "reset", email, code: resetCode, password: resetPassword }) });
+      const response = await fetch(cloudApi("/api/auth/reset-password"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "reset", email, code: resetCode, password: resetPassword }) });
       const parsed = await readSafeApiResponse<{ error?: string }>(response);
       if (!response.ok) throw new Error(parsed.data?.error || "Unable to reset password.");
       setResetStep("none"); setMode("login"); setError("Password updated. You can now log in.");
@@ -91,7 +92,7 @@ export function GoogleLoginButton() {
   useEffect(() => {
     if (!qrId) return;
     const timer = window.setInterval(async () => {
-      const response = await fetch(`/api/auth/qr-session?id=${encodeURIComponent(qrId)}`, { credentials: "include" });
+      const response = await fetch(cloudApi(`/api/auth/qr-session?id=${encodeURIComponent(qrId)}`), { credentials: "include" });
       if (response.ok && (await response.json()).authorized) window.location.reload();
     }, 1500);
     return () => window.clearInterval(timer);
@@ -99,7 +100,7 @@ export function GoogleLoginButton() {
 
   const startQrLogin = async () => {
     setError("");
-    const response = await fetch("/api/auth/qr-session", { credentials: "include" });
+    const response = await fetch(cloudApi("/api/auth/qr-session"), { credentials: "include" });
     if (!response.ok) { setError("Unable to create a TV login code."); return; }
     const data = await response.json() as { id: string };
     setQrId(data.id);

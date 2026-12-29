@@ -21,8 +21,8 @@ export async function runHealthChecks(): Promise<HealthCheck[]> {
     },
     {
       name: "TMDB configuration",
-      ok: Boolean(process.env.TMDB_API_KEY || process.env.NEXT_PUBLIC_TMDB_API_KEY),
-      detail: process.env.TMDB_API_KEY || process.env.NEXT_PUBLIC_TMDB_API_KEY ? "API key configured" : "TMDB API key is missing",
+      ok: Boolean(process.env.TMDB_API_KEY),
+      detail: process.env.TMDB_API_KEY ? "API key configured" : "TMDB API key is missing",
     },
     {
       name: "JWT configuration",

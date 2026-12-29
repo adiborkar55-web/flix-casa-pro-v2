@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { isAdminRoute, isLocalOrCasaOSRequest } from "@/lib/admin-guard";
 import { COOKIE_NAME, verifySessionToken } from "@/lib/jwt";
 
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "https://flix-casa-pro-v2.vercel.app").split(",").map((value) => value.trim());
+const ALLOWED_ORIGINS = [...new Set([
+  ...(process.env.ALLOWED_ORIGINS || "https://flix-casa-pro-v2.vercel.app").split(",").map((value) => value.trim()),
+  "https://localhost",
+])];
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;

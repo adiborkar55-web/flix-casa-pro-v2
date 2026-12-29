@@ -9,8 +9,8 @@ const geist = Geist({
 });
 
 export const metadata: Metadata = {
-  title: "FlixCasa Pro — CasaStream",
-  description: "Smart Media Streaming for Android TV, mobile, and desktop",
+  title: "FlixCasa — Movie Discovery",
+  description: "Discover movies, official trailers, and where to watch.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

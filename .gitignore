@@ -3,6 +3,7 @@ node_modules/
 out/
 build/
 dist/
+android-static/next-env.d.ts
 android/app/build/
 android/.gradle/
 android/build/

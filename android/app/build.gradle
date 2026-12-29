@@ -4,6 +4,10 @@ android {
     namespace "com.flixcasa.pro"
     compileSdkVersion rootProject.ext.compileSdkVersion
 
+    buildFeatures {
+        buildConfig true
+    }
+
     defaultConfig {
         applicationId "com.flixcasa.pro"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -11,6 +15,13 @@ android {
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        def buildSecretField = { String name ->
+            def value = (System.getenv(name) ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
+            return "\"${value}\""
+        }
+        buildConfigField "String", "TMDB_API_KEY", buildSecretField("TMDB_API_KEY")
+        buildConfigField "String", "YOUTUBE_API_KEY", buildSecretField("YOUTUBE_API_KEY")
+        buildConfigField "String", "WATCHMODE_API_KEY", buildSecretField("WATCHMODE_API_KEY")
 
         aaptOptions {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'

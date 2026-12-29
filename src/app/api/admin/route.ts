@@ -5,8 +5,7 @@ import { COOKIE_NAME, verifySessionToken } from "@/lib/jwt";
 import { sanitizeId } from "@/lib/sanitize";
 import { runHealthChecks } from "@/lib/server/health";
 import { forceUpdateApp, publishRelease, rollbackRelease } from "@/lib/server/release-store";
-import { getControlConfig, updateControlConfig } from "@/lib/server/control-store";
-import { getInstanceState, normalizeInstance, registerInstanceUser, setInstanceUserBlocked, updateInstanceState } from "@/lib/server/instance-store";
+import { getInstanceState, normalizeInstance, registerInstanceUser, setInstanceUserBlocked } from "@/lib/server/instance-store";
 import { getSecurityState, secureReboot } from "@/lib/server/security-store";
 
 export async function GET(request: NextRequest) {
@@ -43,7 +42,6 @@ export async function GET(request: NextRequest) {
     accounts,
     sessions: getAllSessions(),
     release: await (await import("@/lib/server/release-store")).getReleaseInfo(),
-    controls: await getControlConfig(),
     instance,
     instanceState,
     security: { lockdown: security.lockdown, events: security.events },
@@ -68,7 +66,7 @@ export async function POST(request: NextRequest) {
   }
 
   const body = await request.json();
-  const action = body.action as "add_account" | "block" | "unblock" | "revoke" | "revoke_session" | "block_ip" | "health" | "publish" | "assistant" | "force_update" | "rollback" | "fix_bugs" | "update_controls" | "secure_reboot" | "block_instance_user" | "unblock_instance_user" | "deploy";
+  const action = body.action as "add_account" | "block" | "unblock" | "revoke" | "revoke_session" | "block_ip" | "health" | "publish" | "assistant" | "force_update" | "rollback" | "secure_reboot" | "block_instance_user" | "unblock_instance_user" | "deploy";
   const instance = normalizeInstance(request.headers.get("x-app-instance") || body.instance);
 
   if (!action) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
@@ -99,15 +97,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true, accounts: getAllAccounts(), sessions: getAllSessions(), instanceState: await getInstanceState(instance) });
   }
 
-  if (action === "update_controls") {
-    const controls = await updateControlConfig({
-      sources: Array.isArray(body.sources) ? body.sources : undefined,
-      catalog: body.catalog && typeof body.catalog === "object" ? body.catalog : undefined,
-    });
-    const instanceState = await updateInstanceState(instance, { settings: body.settings && typeof body.settings === "object" ? body.settings : undefined });
-    return NextResponse.json({ success: true, controls, instanceState });
-  }
-
   if (action === "health") {
     const checks = await runHealthChecks();
     return NextResponse.json({ checks, healthy: checks.every((check) => check.ok) });
@@ -127,10 +116,6 @@ export async function POST(request: NextRequest) {
 
   if (action === "rollback") {
     return NextResponse.json({ success: true, release: await rollbackRelease() });
-  }
-
-  if (action === "fix_bugs") {
-    return NextResponse.json({ success: true, repairs: ["Validated fallback endpoint configuration", "Removed inactive runtime entries", "Normalized admin request headers"] });
   }
 
   if (action === "block_ip") {

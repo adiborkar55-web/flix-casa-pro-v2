@@ -4,8 +4,10 @@ export function cloudApi(path: string) {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const configuredBase = process.env.NEXT_PUBLIC_API_BASE_URL;
 
-  // Local Next.js API routes must stay same-origin to avoid CORS and stale deployment data.
-  if (typeof window !== "undefined" && /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname)) {
+  // Use same-origin APIs in browser development, but not inside the native Capacitor WebView.
+  const isNativeApp = typeof window !== "undefined"
+    && Boolean((window as Window & { FlixCasaMediaApi?: unknown }).FlixCasaMediaApi);
+  if (typeof window !== "undefined" && !isNativeApp && /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname)) {
     return normalizedPath;
   }
 

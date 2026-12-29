@@ -2,7 +2,7 @@ const TMDB_BASE = "https://api.themoviedb.org/3";
 const POSTER_IMAGE_BASE = "https://image.tmdb.org/t/p/w500";
 const BACKDROP_IMAGE_BASE = "https://image.tmdb.org/t/p/original";
 function getApiKey() {
-    return process.env.NEXT_PUBLIC_TMDB_API_KEY || process.env.TMDB_API_KEY || null;
+    return process.env.TMDB_API_KEY || null;
 }
 async function tmdbFetch(path, params = {}) {
     const key = getApiKey();
@@ -92,4 +92,3 @@ export const GENRE_ROWS = [
     { id: "horror", title: "Horror", genreId: 27 },
     { id: "romance", title: "Romance", genreId: 10749 },
 ];
-export const KIDS_BLOCKED_GENRES = [27, 53, 80, 10752];

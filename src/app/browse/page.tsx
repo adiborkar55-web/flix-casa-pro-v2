@@ -9,14 +9,15 @@ import { MovieModal } from "@/components/movie-modal";
 import { useAuthStore } from "@/stores/auth-store";
 import { useProfileStore } from "@/stores/profile-store";
 import { useLibraryStore } from "@/stores/library-store";
-import { KIDS_BLOCKED_GENRES } from "@/lib/tmdb";
+import { KIDS_BLOCKED_GENRES } from "@/lib/catalog-policy";
 import type { MovieItem } from "@/types";
-import { Search, Play, Sparkles, Info, Volume2, VolumeX } from "lucide-react";
+import { Search, Sparkles, Info, Volume2, VolumeX } from "lucide-react";
 import Image from "next/image";
 import { PosterCard } from "@/components/poster-card";
 import { cloudApi } from "@/lib/cloud-api";
 import { useDeviceType } from "@/hooks/use-device-type";
 import { getFallbackCatalog } from "@/lib/catalog-fallback";
+import { getNativeCatalog, getNativeMovieDetails, getNativeOfficialTrailer } from "@/lib/mobile-media";
 
 type CatalogPayload = {
   trending?: MovieItem[];
@@ -25,9 +26,35 @@ type CatalogPayload = {
   tv?: MovieItem[];
   genres?: { title: string; genreId: number }[];
   results?: MovieItem[];
+  result?: MovieItem;
 };
 
 async function fetchCatalog(path: string): Promise<CatalogPayload> {
+  const parsedUrl = new URL(path, typeof window === "undefined" ? "https://flixcasa.invalid" : window.location.origin);
+  let nativeData: unknown | null = null;
+  if (parsedUrl.searchParams.get("kids") === "true") {
+    nativeData = await getNativeCatalog("kids");
+    if (nativeData && !Array.isArray(nativeData)) return nativeData as CatalogPayload;
+  } else if (parsedUrl.searchParams.has("q")) {
+    nativeData = await getNativeCatalog("search", parsedUrl.searchParams.get("q") || "");
+    if (nativeData && !Array.isArray(nativeData)) return nativeData as CatalogPayload;
+  } else if (parsedUrl.searchParams.get("type") === "videos") {
+    nativeData = await getNativeOfficialTrailer(
+      Number(parsedUrl.searchParams.get("id")),
+      parsedUrl.searchParams.get("mediaType") === "tv" ? "tv" : "movie",
+    );
+    if (nativeData && !Array.isArray(nativeData)) return nativeData as CatalogPayload;
+  } else if (parsedUrl.searchParams.has("id")) {
+    nativeData = await getNativeMovieDetails(
+      Number(parsedUrl.searchParams.get("id")),
+      parsedUrl.searchParams.get("type") === "tv" ? "tv" : "movie",
+    );
+    if (nativeData && !Array.isArray(nativeData)) return { result: nativeData as MovieItem };
+  } else if (!parsedUrl.searchParams.has("genreId")) {
+    nativeData = await getNativeCatalog("home");
+    if (nativeData && !Array.isArray(nativeData)) return nativeData as CatalogPayload;
+  }
+
   const response = await fetch(cloudApi(path), { cache: "no-store", signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw new Error(`Catalog request failed: ${response.status}`);
   const payload: unknown = await response.json();
@@ -63,11 +90,12 @@ function BrowseContent() {
   const myList = useLibraryStore((s) => s.myList);
   const watchHistory = useLibraryStore((s) => s.watchHistory);
   const addSearch = useLibraryStore((s) => s.addSearch);
+  const isStrictKids = Boolean(activeProfile?.isKids || tab === "kids");
 
   const [trending, setTrending] = useState<MovieItem[]>([]);
   const [global, setGlobal] = useState<MovieItem[]>([]);
   const [upcoming, setUpcoming] = useState<MovieItem[]>([]);
-  const [trendingTv, setTrendingTv] = useState<MovieItem[]>([]);
+  const [certifiedKids, setCertifiedKids] = useState<MovieItem[]>([]);
   const [genreRows, setGenreRows] = useState<{ title: string; items: MovieItem[] }[]>([]);
   const [selected, setSelected] = useState<MovieItem | null>(null);
   const [searchQuery, setSearchQuery] = useState(routeQuery);
@@ -92,12 +120,25 @@ function BrowseContent() {
       setLoading(true);
       setLoadError(null);
       try {
-        const data = await fetchCatalog("/api/tmdb");
+        const [data, kidsData] = await Promise.all([
+          fetchCatalog("/api/tmdb"),
+          isStrictKids ? fetchCatalog("/api/tmdb?kids=true") : Promise.resolve({ results: [] as MovieItem[] }),
+        ]);
+        const kidsItems = (kidsData.results || []).filter((item) =>
+          item.mediaType === "movie"
+          && item.contentRating === "G"
+          && item.adult !== true
+          && item.genreIds.includes(16)
+          && item.genreIds.includes(10751),
+        );
+        const approvedKids = new Set(kidsItems.map((item) => `${item.mediaType}:${item.id}`));
+        setCertifiedKids(kidsItems);
 
         const filterKids = (items: MovieItem[]) =>
           items.filter((m) => {
+            if (isStrictKids) return approvedKids.has(`${m.mediaType}:${m.id}`);
             if (m.genreIds.some((g) => KIDS_BLOCKED_GENRES.includes(g)) && activeProfile?.isKids) return false;
-            const ratingRank = { "10+": 1, "13+": 2, "16+": 3, "18+": 4 };
+            const ratingRank = { G: 0, "10+": 1, "13+": 2, "16+": 3, "18+": 4 };
             const profileRating = activeProfile?.contentRating || (activeProfile?.isKids ? "13+" : "all");
             if (profileRating === "all") return true;
             return (ratingRank[m.contentRating || "13+"] || 2) <= (ratingRank[profileRating as keyof typeof ratingRank] || 2);
@@ -113,10 +154,9 @@ function BrowseContent() {
           });
         };
 
-        setTrending(uniqueItems(filterKids(data.trending || [])));
+        setTrending(uniqueItems(isStrictKids ? kidsItems : filterKids(data.trending || [])));
         setGlobal(uniqueItems(filterKids(data.global || [])));
-        setUpcoming(uniqueItems(filterKids(data.upcoming || [])));
-        setTrendingTv(uniqueItems(filterKids(data.tv || [])));
+        setUpcoming(isStrictKids ? [] : uniqueItems(filterKids(data.upcoming || [])));
 
         const genres = data.genres || [];
         const rows = await Promise.all(
@@ -132,10 +172,10 @@ function BrowseContent() {
         setGenreRows(rows);
       } catch (error) {
         setLoadError(error instanceof Error ? error.message : "Unable to load the catalog");
-        setTrending(getFallbackCatalog().filter((item) => !activeProfile?.isKids || !item.genreIds.some((genreId) => KIDS_BLOCKED_GENRES.includes(genreId))));
+        setTrending(isStrictKids ? [] : getFallbackCatalog().filter((item) => !activeProfile?.isKids || !item.genreIds.some((genreId) => KIDS_BLOCKED_GENRES.includes(genreId))));
+        setCertifiedKids([]);
         setGlobal([]);
         setUpcoming([]);
-        setTrendingTv([]);
         setGenreRows([]);
       } finally {
         setLoading(false);
@@ -143,7 +183,7 @@ function BrowseContent() {
       }
     }
     if (activeProfile) load();
-  }, [activeProfile]);
+  }, [activeProfile, isStrictKids]);
 
   useEffect(() => {
     setSearchQuery(routeQuery);
@@ -152,11 +192,17 @@ function BrowseContent() {
       return;
     }
     let active = true;
-    fetchCatalog(`/api/tmdb?q=${encodeURIComponent(routeQuery)}`)
-      .then((data) => { if (active) setSearchResults(data.results || []); })
+    fetchCatalog(`/api/tmdb?q=${encodeURIComponent(routeQuery)}&type=movie`)
+      .then((data) => {
+        if (!active) return;
+        const results = data.results || [];
+        setSearchResults(isStrictKids
+          ? results.filter((item) => certifiedKids.some((kid) => kid.id === item.id && kid.mediaType === item.mediaType))
+          : results);
+      })
       .catch(() => { if (active) setSearchResults([]); });
     return () => { active = false; };
-  }, [routeQuery]);
+  }, [routeQuery, isStrictKids, certifiedKids]);
 
   useEffect(() => () => {
     if (trailerTimerRef.current) window.clearTimeout(trailerTimerRef.current);
@@ -172,15 +218,22 @@ function BrowseContent() {
     const sequence = focusSequenceRef.current;
     if (trailerTimerRef.current) window.clearTimeout(trailerTimerRef.current);
     trailerTimerRef.current = window.setTimeout(() => {
-      fetch(cloudApi(`/api/tmdb?type=videos&id=${item.id}&mediaType=${item.mediaType}`))
-        .then((response) => response.json())
-        .then((data) => { if (sequence === focusSequenceRef.current) setTrailerKey(data.trailerKey || null); })
-        .catch(() => { if (sequence === focusSequenceRef.current) setTrailerKey(null); });
+      void (async () => {
+        try {
+          const native = await getNativeOfficialTrailer(item.id, item.mediaType);
+          const data = native && !Array.isArray(native)
+            ? native
+            : await fetch(cloudApi(`/api/tmdb?type=videos&id=${item.id}&mediaType=${item.mediaType}`)).then((response) => response.json()) as { trailerKey?: unknown };
+          if (sequence === focusSequenceRef.current) setTrailerKey(typeof data.trailerKey === "string" ? data.trailerKey : null);
+        } catch {
+          if (sequence === focusSequenceRef.current) setTrailerKey(null);
+        }
+      })();
     }, 1500);
   };
 
   const clearPreview = (item: MovieItem) => {
-    if (focusedMovie?.id !== item.id) return;
+    if (focusedMovie?.id !== item.id || focusedMovie.mediaType !== item.mediaType) return;
     if (trailerTimerRef.current) window.clearTimeout(trailerTimerRef.current);
     focusSequenceRef.current += 1;
     setFocusedMovie(null);
@@ -227,9 +280,9 @@ function BrowseContent() {
       return [{ title: "Top TV Series", items: takeUnique(trending, 24) }];
     }
     if (tab === "kids") {
-      const kidsItems = trending.filter((item) => !item.genreIds.some((g) => KIDS_BLOCKED_GENRES.includes(g)));
-      return [{ title: "Kids Zone", items: takeUnique(kidsItems, 24) }];
+      return [{ title: "Kids Zone · G-rated Animation & Family", items: takeUnique(certifiedKids, 24) }];
     }
+    if (activeProfile?.isKids) return [{ title: "Kids Zone · G-rated Animation & Family", items: takeUnique(certifiedKids, 24) }];
 
     // Featured movie should be excluded from other rows
     if (featured) used.add(itemKey(featured));
@@ -246,7 +299,6 @@ function BrowseContent() {
     rows.push({ title: "Hollywood / Foreign Horror Movies", items: takeUnique(catalog.filter((item) => !isIndian(item) && isHorror(item)), 24) });
     rows.push({ title: "Trending in India", items: takeUnique(trending, 24) });
     rows.push({ title: "Popular Movies", items: takeUnique(global, 24) });
-    rows.push({ title: "Top TV Series", items: takeUnique(trending.slice(0, 20), 24) });
 
     // Append genre-specific rows from fetched genreRows (already requested in same order as GENRE_ROWS)
     for (const gRow of genreRows) {
@@ -255,15 +307,15 @@ function BrowseContent() {
     }
 
     return rows;
-  }, [tab, trending, global, myList, watchHistory, genreRows, featured]);
+  }, [tab, activeProfile?.isKids, certifiedKids, trending, global, myList, watchHistory, genreRows, featured]);
 
   const handleSearch = async (q: string) => {
     setSearchQuery(q);
     if (!q.trim()) { setSearchResults([]); return; }
     if (account) await addSearch(account.id, q);
-    const data = await fetchCatalog(`/api/tmdb?q=${encodeURIComponent(q)}`);
-    const filterKids = activeProfile?.isKids
-      ? (data.results || []).filter((m: MovieItem) => !m.genreIds.some((g: number) => KIDS_BLOCKED_GENRES.includes(g)))
+    const data = await fetchCatalog(`/api/tmdb?q=${encodeURIComponent(q)}&type=movie`);
+    const filterKids = isStrictKids
+      ? (data.results || []).filter((movie) => certifiedKids.some((kid) => kid.id === movie.id && kid.mediaType === movie.mediaType))
       : data.results || [];
     setSearchResults(filterKids);
   };
@@ -302,7 +354,7 @@ function BrowseContent() {
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
           <input
             type="text"
-            placeholder="Search movies & shows..."
+            placeholder="Search movies..."
             value={searchQuery}
             onChange={(e) => handleSearch(e.target.value)}
             className="w-full rounded-full border border-zinc-700 bg-zinc-800/90 py-3 pl-10 pr-4 text-sm text-white focus:outline-none focus:ring-4 focus:ring-yellow-400"
@@ -346,7 +398,7 @@ function BrowseContent() {
                 <div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-semibold text-white/75"><span className="rounded bg-[#e50914] px-2 py-1">★ {heroMovie.voteAverage.toFixed(1)}</span><span>{heroMovie.releaseDate?.slice(0, 4) || "New"}</span><span>{heroMovie.contentRating || "Unrated"}</span><span>{heroMovie.mediaType === "tv" ? "Series" : "Film"}</span></div>
                 <p className="mt-4 line-clamp-3 max-w-xl text-sm leading-6 text-white/75 sm:text-base">{heroMovie.overview || "A hand-picked story for your next movie night."}</p>
                 <div className="mt-6 flex flex-wrap gap-3">
-                  <motion.button whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.97 }} onClick={() => setSelected(heroMovie)} className="flex items-center gap-2 rounded-lg bg-[#e50914] px-5 py-3 text-sm font-bold text-white shadow-[0_8px_28px_rgba(229,9,20,.24)] transition-colors hover:bg-[#f21b27] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"><Play className="h-4 w-4 fill-current" />Play Now</motion.button>
+                  <motion.button whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.97 }} onClick={() => setSelected(heroMovie)} className="flex items-center gap-2 rounded-lg bg-[#e50914] px-5 py-3 text-sm font-bold text-white shadow-[0_8px_28px_rgba(229,9,20,.24)] transition-colors hover:bg-[#f21b27] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"><Info className="h-4 w-4" />Movie details</motion.button>
                   <motion.button whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.97 }} onClick={() => setSelected(heroMovie)} className="flex items-center gap-2 rounded-lg border border-white/20 bg-white/[0.08] px-5 py-3 text-sm font-bold text-white backdrop-blur-md hover:bg-white/[0.14] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"><Info className="h-4 w-4" />More Info</motion.button>
                 </div>
               </motion.div>
@@ -365,12 +417,10 @@ function BrowseContent() {
 
             {upcoming.length > 0 && <PosterRow title="Coming Soon" items={upcoming} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} releaseBadge={(item) => item.releaseDate ? `Releases ${new Date(item.releaseDate).toLocaleDateString("en-IN", { month: "short", day: "numeric" })}` : "Trailer available"} />}
 
-            {watchHistory.length > 0 && <PosterRow title="Continue Watching" items={watchHistory.flatMap((progress) => { const item = [...myList, ...trending, ...global].find((saved) => saved.id === progress.movieId && saved.mediaType === progress.mediaType); return item ? [item] : []; })} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} progressFor={(item) => { const progress = watchHistory.find((entry) => entry.movieId === item.id && entry.mediaType === item.mediaType); return progress?.duration ? progress.progress / progress.duration * 100 : undefined; }} remainingFor={(item) => { const progress = watchHistory.find((entry) => entry.movieId === item.id && entry.mediaType === item.mediaType); return progress?.duration ? `${Math.max(1, Math.ceil((progress.duration - progress.progress) / 60))} min left` : undefined; }} />}
-
-            {trendingTv.length > 0 && <PosterRow title="Upcoming Episodes & Series" items={trendingTv} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} releaseBadge={(item) => item.releaseDate ? `Next · ${new Date(item.releaseDate).toLocaleDateString("en-IN", { month: "short", day: "numeric" })}` : "New episodes"} />}
+            {!isStrictKids && watchHistory.length > 0 && <PosterRow title="Continue Watching" items={watchHistory.flatMap((progress) => { const item = [...myList, ...trending, ...global].find((saved) => saved.id === progress.movieId && saved.mediaType === progress.mediaType); return item ? [item] : []; })} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} progressFor={(item) => { const progress = watchHistory.find((entry) => entry.movieId === item.id && entry.mediaType === item.mediaType); return progress?.duration ? progress.progress / progress.duration * 100 : undefined; }} remainingFor={(item) => { const progress = watchHistory.find((entry) => entry.movieId === item.id && entry.mediaType === item.mediaType); return progress?.duration ? `${Math.max(1, Math.ceil((progress.duration - progress.progress) / 60))} min left` : undefined; }} />}
 
             {filteredRows.map((row) => <PosterRow key={row.title} title={row.title} items={row.items} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} />)}
-            {myList.length > 0 && <PosterRow title="Watchlist & Ratings" items={myList} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} />}
+            {!isStrictKids && myList.length > 0 && <PosterRow title="Watchlist & Ratings" items={myList.filter((item) => item.mediaType === "movie")} onSelect={setSelected} onFocusItem={activatePreview} onBlurItem={clearPreview} onHoverItem={activatePreview} onLeaveItem={clearPreview} />}
             {!heroMovie && filteredRows.every((row) => row.items.length === 0) && <div className="py-16 text-center"><p className="text-lg font-semibold text-white">The catalog is empty right now.</p><p className="mt-2 text-sm text-zinc-400">Check your connection or try refreshing the page.</p></div>}
           </>
         )}

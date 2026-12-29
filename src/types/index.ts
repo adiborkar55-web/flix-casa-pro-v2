@@ -32,16 +32,9 @@ export interface MovieItem {
   originCountry?: string[];
   originalLanguage?: string;
   mediaType: "movie" | "tv";
-  contentRating?: "10+" | "13+" | "16+" | "18+";
-}
-
-export interface TorrentResult {
-  title: string;
-  magnet: string;
-  seeders: number;
-  size: string;
-  quality: "1080p" | "720p" | "480p" | "unknown";
-  provider: string;
+  contentRating?: "G" | "10+" | "13+" | "16+" | "18+";
+  runtime?: number;
+  adult?: boolean;
 }
 
 export interface WatchProgress {
@@ -67,19 +60,6 @@ export interface UserSettings {
     cardLayout: "grid" | "rows";
     backgroundStyle: "poster" | "solid";
   };
-}
-
-export interface StreamSource {
-  url: string;
-  quality: string;
-  label: string;
-  audioTracks?: AudioTrack[];
-}
-
-export interface AudioTrack {
-  id: string;
-  label: string;
-  language: string;
 }
 
 export type GenreRow = {

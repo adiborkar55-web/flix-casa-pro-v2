@@ -1,87 +1,48 @@
-# FlixCasa Pro (CasaStream)
+# FlixCasa Android Movie Discovery
 
-Smart Media Streaming & Downloading app for **Android TV**, **Mobile**, **Laptop**, and **CasaOS**.
+FlixCasa helps users discover movies, browse official YouTube trailers, save a watchlist, and check regional availability from listed providers. It does not host, proxy, stream, or download movies.
 
-## Features
+## App structure
 
-- **Netflix-style UI** — Edge-to-edge poster grid with TMDB/OMDB metadata
-- **Multi-source torrent engine** — 1337x, YTS, TorrentGalaxy, LimeTorrents, EZTV, PirateBay with A→B→C automatic fallback
-- **Custom video player** — Audio track switcher (Marathi/Hindi/English), quality selector, full transport controls
-- **Profile system** — "Who's Watching?" with Kids safe mode, full CRUD
-- **My List** — Per-account bookmark library with AES-256 encrypted local storage
-- **CasaOS Admin Panel** — Server-only dashboard at `/admin` (localhost/CasaOS only)
-- **Compact downloader** — Bound to `/DATA/Downloads/Movies`, <50MB RAM target
-- **Multi-account isolation** — Separate watch history, My List, and search per Google account
-- **Security** — JWT cookies, CORS, rate limiting, input sanitization, AES-256 encryption
+- `src/app/browse/` — Home, movie-only search, watchlist, and strict Kids catalog.
+- `src/components/movie-modal.tsx` — Movie details, delayed official trailer preview, and exact-title availability.
+- `src/app/privacy/` and `src/app/terms/` — Privacy and Terms screens; replace the marked release-review notices with operator-approved final text before publishing.
+- `src/lib/mobile-media.ts` — Typed client wrapper for native Android metadata requests.
+- `android/app/src/main/java/com/flixcasa/pro/MediaMetadataBridge.java` — TMDB catalog/details, exact-title official trailer verification, and Watchmode provider lookup.
+- `.github/workflows/build-apk.yml` — Debug APK build and artifact upload.
 
-## Quick Start
+## API key configuration
 
-### Local Development
+Add these GitHub Actions repository or environment secrets. Do not commit key values:
 
-```bash
-cp .env.example .env
-# Add your TMDB_API_KEY to .env
+- `TMDB_API_KEY`
+- `YOUTUBE_API_KEY`
+- `WATCHMODE_API_KEY`
 
-npm install
-npm run dev
+The workflow passes them to Gradle, which places them in Android `BuildConfig` fields. **Keys compiled into an APK are extractable; GitHub Secrets only protect them in source control and CI.** Use provider-approved restrictions and quotas. A server-side proxy is needed if a key must remain confidential.
+
+## Build APKs
+
+Push to `main`/`master`, or run **Build FlixCasa Debug APKs** with `workflow_dispatch`. The workflow builds the `standard`, `pro`, and `tv` debug variants and uploads each APK as a downloadable Actions artifact. Locally, run:
+
+```powershell
+npm ci
+npm run build:android
+npx cap sync android
+cd android
+.\gradlew assembleStandardDebug assembleProDebug assembleTvDebug
 ```
 
-Open [http://localhost:3000](http://localhost:3000)
+These are debug APKs, not store-signed releases. Configure a protected Android signing keystore and signing secrets in a separate release workflow before publishing.
 
-### CasaOS Deployment
+## Verification checklist
 
-```bash
-cp .env.example .env
-# Configure TMDB_API_KEY, JWT_SECRET, ENCRYPTION_SECRET
+- Home catalog loads movie titles and shows no streaming servers or TV rows.
+- Search results contain movies only.
+- Watchlist stays scoped to the signed-in account.
+- Focus/hover a title for about 1.5 seconds: only that title’s verified official YouTube trailer may preview; absent trailers remain hidden.
+- Where to Watch shows providers returned for the exact TMDB movie/show ID and region, or an unavailable message.
+- Kids Mode returns only non-adult G-certified animation/family movies; failures return no Kids results.
+- Privacy Policy and Terms screens open from Settings.
 
-docker compose up -d
-```
-
-Admin panel: `http://<your-casaos-ip>:3000/admin` (local network only)
-
-### Admin Desktop
-
-Build the Windows installer with `npm run build:exe`. The installer is written to `dist/Flix-Casa-Admin-Setup.exe`. The packaged shell starts the Next standalone server locally; set `FLIXCASA_ADMIN_URL` to target an existing server during development. The assistant panel is preview-only by default and requires an `AI_API_URL` review proxy for provider-backed suggestions.
-
-## Environment Variables
-
-| Variable | Description |
-|---|---|
-| `TMDB_API_KEY` | The Movie Database API key |
-| `JWT_SECRET` | Session token signing secret (32+ chars) |
-| `ENCRYPTION_SECRET` | Server-side AES encryption key |
-| `ROOT_ADMIN_EMAIL` | Protected admin account email |
-| `DOWNLOAD_PATH` | Download directory (default: `/DATA/Downloads/Movies`) |
-| `CASAOS_HOST` | CasaOS hostname for admin access |
-| `ALLOWED_ORIGINS` | CORS allowed origins |
-| `NEXT_PUBLIC_APP_VERSION` | Client version checked by the force-update guard |
-| `AI_API_URL` | Optional admin coding-assistant preview proxy |
-| `FLIXCASA_ADMIN_URL` | Optional URL loaded by the Electron admin shell |
-
-## Architecture
-
-```
-src/
-├── app/           # Next.js App Router pages & API routes
-├── components/    # UI components (player, grids, profiles, admin)
-├── lib/           # Crypto, JWT, TMDB, torrent engine, security
-├── stores/        # Zustand state (auth, profiles, library)
-└── types/         # TypeScript interfaces
-```
-
-## Admin Panel
-
-Accessible **only** from the CasaOS server / localhost:
-
-- Real-time online/offline status for all Google accounts
-- Block / Unblock / Revoke Session controls
-- Root admin self-protection (cannot block own account)
-- Privacy guard — login metadata only, no watch history displayed
-
-## Client Apps
-
-TV, Mobile, and Laptop clients access the standard UI at `/`. The admin panel is hidden and blocked by middleware for remote clients.
-
-## License
-
-Private — for personal CasaOS deployment.
+Availability and metadata depend on third-party API access and may be empty. The app does not infer a provider when the availability API has no matching title.

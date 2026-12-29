@@ -19,12 +19,11 @@ export interface InstanceState {
   users: InstanceUser[];
   logs: string[];
   bandwidthMb: number;
-  settings: { streamQuality: string; audioPriority: string };
 }
 
 const FILE = path.join(process.cwd(), ".data", "instances.json");
 const defaults = (): Record<AppInstance, InstanceState> => ({
-  unified: { users: [], logs: [], bandwidthMb: 0, settings: { streamQuality: "auto", audioPriority: "auto" } },
+  unified: { users: [], logs: [], bandwidthMb: 0 },
 });
 
 function validInstance(value: unknown): AppInstance {
@@ -37,7 +36,13 @@ async function readStates() {
     const parsed = JSON.parse(await readFile(FILE, "utf8")) as Record<string, Partial<InstanceState>>;
     const fallback = defaults();
     const legacy = parsed.free || parsed.paid || {};
-    return { unified: { ...fallback.unified, ...legacy, settings: { ...fallback.unified.settings, ...(legacy.settings || {}) } } } as Record<AppInstance, InstanceState>;
+    return {
+      unified: {
+        users: Array.isArray(legacy.users) ? legacy.users : fallback.unified.users,
+        logs: Array.isArray(legacy.logs) ? legacy.logs : fallback.unified.logs,
+        bandwidthMb: typeof legacy.bandwidthMb === "number" ? legacy.bandwidthMb : fallback.unified.bandwidthMb,
+      },
+    };
   } catch {
     return defaults();
   }
@@ -56,7 +61,7 @@ export async function getInstanceState(instance: string | null | undefined) {
 export async function updateInstanceState(instance: string | null | undefined, update: Partial<InstanceState>) {
   const states = await readStates();
   const key = validInstance(instance);
-  states[key] = { ...states[key], ...update, settings: { ...states[key].settings, ...(update.settings || {}) } };
+  states[key] = { ...states[key], ...update };
   await writeStates(states);
   return states[key];
 }
